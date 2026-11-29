@@ -331,6 +331,38 @@ fn navegacion_permitida(url: &tauri::Url) -> bool {
             && url.port() == Some(puerto))
 }
 
+// Enlace del chat que sale del panel: solo http(s) y fuera del panel local.
+fn enlace_externo(url: &tauri::Url) -> bool {
+    (url.scheme() == "http" || url.scheme() == "https") && !navegacion_permitida(url)
+}
+
+// Se abre en el navegador del sistema; la URL va como un único argumento, sin shell.
+fn abrir_en_sistema(url: &tauri::Url) {
+    if !enlace_externo(url) {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("open").arg(url.as_str()).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = Command::new("xdg-open").arg(url.as_str()).spawn();
+    // Explorer parte su línea de órdenes por `,` y `=` fuera de comillas: la URL va
+    // siempre entre comillas (una URL ya analizada nunca contiene `"`).
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("explorer.exe")
+            .raw_arg(format!("\"{}\"", url.as_str()))
+            .spawn();
+    }
+}
+
+// Descargas que el panel genera (exportar la libreta, adjuntos del chat): sin un
+// manejador, WebKit las cancela. Solo blob: o el propio panel; van a Descargas con
+// un nombre que no pisa archivos (lo propone wry).
+fn descarga_permitida(url: &tauri::Url) -> bool {
+    url.scheme() == "blob" || navegacion_permitida(url)
+}
+
 fn exigir_origen_asistente(window: &WebviewWindow) -> Result<(), String> {
     let url = window
         .url()
@@ -667,7 +699,21 @@ pub fn run() {
                 io::Error::other("Falta la configuración de la ventana principal")
             })?;
             tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
-                .on_navigation(navegacion_permitida)
+                .on_navigation(|url| {
+                    if navegacion_permitida(url) {
+                        return true;
+                    }
+                    abrir_en_sistema(url);
+                    false
+                })
+                .on_new_window(|url, _| {
+                    abrir_en_sistema(&url);
+                    tauri::webview::NewWindowResponse::Deny
+                })
+                .on_download(|_, evento| match evento {
+                    tauri::webview::DownloadEvent::Requested { url, .. } => descarga_permitida(&url),
+                    _ => true,
+                })
                 .build()?;
             Ok(())
         })
@@ -852,6 +898,21 @@ mod tests {
         assert!(copiar_directorio(&origen, &carpeta.join("destino")).is_err());
 
         quitar_carpeta(&carpeta);
+    }
+
+    #[test]
+    fn solo_enlaces_http_externos_van_al_navegador_del_sistema() {
+        // El caso del panel local depende de PUERTO_PANEL y lo cubre la prueba de navegación.
+        let u = |t: &str| tauri::Url::parse(t).unwrap();
+        assert!(enlace_externo(&u("https://github.com/btoaldas/BtoChasqui")));
+        assert!(enlace_externo(&u("http://ejemplo.invalid/a?b=1&c=2")));
+        assert!(!enlace_externo(&u("file:///etc/passwd")));
+        assert!(!enlace_externo(&u("javascript:alert(1)")));
+        assert!(!enlace_externo(&u("smb://servidor/recurso")));
+        assert!(descarga_permitida(&u("blob:http://127.0.0.1:7979/3f1c2b7e-0000-4000-8000-000000000000")));
+        assert!(!descarga_permitida(&u("https://ejemplo.invalid/malware.exe")));
+        // Las comillas no sobreviven al análisis: no pueden romper el entrecomillado de Windows.
+        assert!(!u("https://x.invalid/a\"b,c=d").as_str().contains('"'));
     }
 
     #[test]

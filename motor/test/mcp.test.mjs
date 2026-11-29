@@ -108,3 +108,44 @@ test('MCP transcribir_audio atrapa errores y devuelve solo código y saltos sane
     await cliente.close();
   }
 });
+
+test('005: MCP enviar_mensaje a grupo respeta permitirEnvio y siempre queda pendiente aunque aprobacion sea automatica', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-mcp-grupo-'));
+  const r = d.prepararHome(home);
+  const grupo = '120363000000000888@g.us';
+  fs.writeFileSync(r.grupos, JSON.stringify({ [grupo]: 'Grupo MCP' }));
+  d.guardarConfig({ aprobacion: 'automatica' }, home);
+
+  const transporte = new StdioClientTransport({
+    command: process.execPath,
+    args: [bin, 'mcp'],
+    cwd: motor,
+    env: { ...process.env, BTOCHASQUI_HOME: home },
+    stderr: 'pipe',
+  });
+  const cliente = new Client({ name: 'prueba-btochasqui-grupo', version: '1.0.0' });
+  try {
+    await cliente.connect(transporte);
+    // Apagado → error envio_a_grupos_desactivado.
+    const off = await cliente.callTool({ name: 'enviar_mensaje', arguments: { para: grupo, texto: 'hola' } });
+    assert.equal(off.isError, true);
+    assert.match(off.content.find(c => c.type === 'text')?.text || '', /envio_a_grupos_desactivado/);
+
+    // Encendido: desconocido → error grupo_desconocido; conocido → siempre pendiente.
+    d.guardarConfig({ grupos: { permitirEnvio: true } }, home);
+    const desc = await cliente.callTool({ name: 'enviar_mensaje', arguments: { para: '120363000000000999@g.us', texto: 'hola' } });
+    assert.equal(desc.isError, true);
+    assert.match(desc.content.find(c => c.type === 'text')?.text || '', /grupo_desconocido/);
+
+    const ok = await cliente.callTool({ name: 'enviar_mensaje', arguments: { para: grupo, texto: 'propuesta mcp' } });
+    assert.equal(ok.isError, undefined);
+    assert.match(ok.content.find(c => c.type === 'text')?.text || '', /aprobación humana/);
+    assert.equal(d.listarBandeja(home).salida.length, 0);
+    const pendientes = d.listarBandeja(home).pendientes;
+    assert.equal(pendientes.length, 1);
+    assert.equal(pendientes[0].to, grupo);
+    assert.equal(pendientes[0].origen, 'mcp');
+  } finally {
+    await cliente.close();
+  }
+});

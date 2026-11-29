@@ -171,3 +171,116 @@ test('resolverDestino devuelve un numero directo y expone candidatos si el nombr
   );
   assert.throws(() => resolverDestino('Inexistente', h), e => e?.code === 'contacto_no_encontrado');
 });
+
+test('005: listar pagina y ordena la libreta, con tope de 500, y resumen cuenta por origen', async () => {
+  const mod = await import('../src/contactos.mjs');
+  const h = tmpHome(); prepararPais(h);
+  assert.deepEqual(mod.listar(h), { total: 0, desde: 0, contactos: [] });
+  assert.deepEqual(mod.resumen(h), { total: 0, porOrigen: {} });
+
+  mod.agregar('Carlos Zeta', '0991000003', 'nota c', h);
+  mod.agregar('Ana Alfa', '0991000001', 'nota a', h);
+  mod.agregar('Beto Beta', '0991000002', 'nota b', h);
+  mod.importar({
+    formato: 'vcf',
+    contenido: 'BEGIN:VCARD\nVERSION:3.0\nFN:Diana Delta\nTEL:0991000004\nEND:VCARD\n',
+  }, h);
+
+  const p1 = mod.listar(h, { limite: 2, desde: 0 });
+  assert.equal(p1.total, 4);
+  assert.equal(p1.desde, 0);
+  assert.deepEqual(p1.contactos.map(c => c.nombre), ['Ana Alfa', 'Beto Beta']);
+
+  const p2 = mod.listar(h, { limite: 2, desde: 2 });
+  assert.equal(p2.total, 4);
+  assert.equal(p2.desde, 2);
+  assert.deepEqual(p2.contactos.map(c => c.nombre), ['Carlos Zeta', 'Diana Delta']);
+
+  assert.deepEqual(mod.resumen(h), { total: 4, porOrigen: { manual: 3, vcf: 1 } });
+
+  // Tope máximo de 500 respetado cuando hay más de 500 contactos.
+  const muchos = [];
+  for (let i = 0; i < 505; i++) {
+    muchos.push({
+      nombre: `Persona ${String(i).padStart(3, '0')}`,
+      numero: `59399${String(1000000 + i)}`,
+      nota: '',
+      origen: 'csv',
+    });
+  }
+  const hGrande = tmpHome();
+  mod.escribirLibreta(muchos, hGrande);
+  const tope = mod.listar(hGrande, { limite: 999, desde: 0 });
+  assert.equal(tope.total, 505);
+  assert.equal(tope.contactos.length, 500);
+});
+
+test('005: editar cambia nombre y nota, pasa origen a manual, respalda y falla con contacto_no_existe si falta', async () => {
+  const mod = await import('../src/contactos.mjs');
+  const h = tmpHome(); prepararPais(h);
+  mod.importar({
+    formato: 'vcf',
+    contenido: 'BEGIN:VCARD\nVERSION:3.0\nFN:Viejo Nombre\nTEL:0991234567\nORG:Empresa\nEND:VCARD\n',
+  }, h);
+  mod.agregar('Otro Contacto', '0987654321', 'intacto', h);
+
+  assert.throws(
+    () => mod.editar('593990009999', { nombre: 'Nadie', nota: '' }, h),
+    e => e?.code === 'contacto_no_existe',
+  );
+  assert.throws(
+    () => mod.editar('593991234567', { nombre: 'X', nota: '' }, h),
+    e => e?.code === 'nombre_contacto_invalido',
+  );
+
+  const editado = mod.editar('0991234567', { nombre: 'Nombre Editado', nota: 'nueva nota' }, h);
+  assert.deepEqual(editado, {
+    nombre: 'Nombre Editado',
+    numero: '593991234567',
+    nota: 'nueva nota',
+    origen: 'manual',
+  });
+  // Editar un manual ya existente también permite cambiar nombre y limpiar nota.
+  const reeditado = mod.editar('593991234567', { nombre: 'Segundo Nombre', nota: '' }, h);
+  assert.deepEqual(reeditado, {
+    nombre: 'Segundo Nombre',
+    numero: '593991234567',
+    nota: '',
+    origen: 'manual',
+  });
+  // Si nota es undefined, conserva la nota existente.
+  mod.editar('593991234567', { nombre: 'Con Nota', nota: 'conservar' }, h);
+  const sinTocarNota = mod.editar('593991234567', { nombre: 'Nombre Tres' }, h);
+  assert.equal(sinTocarNota.nota, 'conservar');
+
+  // El otro contacto sigue intacto y se crearon respaldos.
+  const otro = mod.leerLibreta(h).find(f => f.numero === '593987654321');
+  assert.equal(otro.nombre, 'Otro Contacto');
+  assert.equal(otro.nota, 'intacto');
+  assert.ok(fs.readdirSync(path.join(h, 'contactos-respaldos')).length >= 2);
+});
+
+test('005: exportar vCard 3.0 y CSV con BOM, escapes RFC 4180 y sin fórmulas', async () => {
+  const mod = await import('../src/contactos.mjs');
+  const h = tmpHome(); prepararPais(h);
+  mod.agregar('Ana, "La Jefa"; Ventas\\TI', '0991234567', 'nota; con, coma y "comillas"\\barra', h);
+  mod.agregar('=SUM(A1)', '0981111111', '+cmd|evil', h);
+  mod.agregar('-Alerta Roja', '0982222222', '@HYPERLINK("x")', h);
+
+  const vcf = mod.exportar(h, 'vcf');
+  assert.match(vcf, /^BEGIN:VCARD\r\nVERSION:3\.0\r\n/);
+  assert.ok(vcf.includes('FN:Ana\\, "La Jefa"\\; Ventas\\\\TI\r\n'), vcf);
+  assert.ok(vcf.includes('TEL;TYPE=CELL:+593991234567\r\n'), vcf);
+  assert.ok(vcf.includes('NOTE:nota\\; con\\, coma y "comillas"\\\\barra\r\n'), vcf);
+  assert.ok(vcf.includes('END:VCARD\r\n'));
+
+  const csv = mod.exportar(h, 'csv');
+  assert.equal(csv.charCodeAt(0), 0xfeff, 'debe iniciar con BOM UTF-8');
+  const lineas = csv.slice(1).trimEnd().split('\r\n');
+  assert.equal(lineas[0], 'nombre,numero,nota,origen');
+  assert.ok(lineas.some(l => l.includes('"\'=SUM(A1)"') || l.includes("'=SUM(A1),593981111111,'+cmd|evil,manual")), lineas.join('\n'));
+  assert.ok(lineas.some(l => l.includes("'-Alerta Roja,593982222222,\"'@HYPERLINK(\"\"x\"\")\",manual")), lineas.join('\n'));
+  assert.ok(lineas.some(l => l.includes('"Ana, ""La Jefa""; Ventas\\TI",593991234567,"nota; con, coma y ""comillas""\\barra",manual')), lineas.join('\n'));
+
+  assert.throws(() => mod.exportar(h, 'xml'), e => e?.code === 'formato_contactos_no_admitido');
+});

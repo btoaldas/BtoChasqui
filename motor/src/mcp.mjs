@@ -80,6 +80,8 @@ function candidatos(error) {
 }
 
 async function resolverDestino(para, home) {
+  const limpio = String(para ?? '').trim();
+  if (limpio.endsWith('@g.us')) return { to: limpio };
   const contactos = await cargar('./contactos.mjs', 'contactos');
   if (typeof contactos.resolverDestino !== 'function') throw new Error('modulo_invalido: contactos.resolverDestino');
   return destinoNormalizado(await contactos.resolverDestino(para, home));
@@ -120,7 +122,7 @@ export function crearServidorMcp({ home = homeDefecto() } = {}) {
   servidor.registerTool('enviar_mensaje', {
     description: 'Crea un trabajo de envío. Nunca lo aprueba: la aprobación humana ocurre fuera de MCP.',
     inputSchema: {
-      para: z.string().min(1).describe('Número internacional o nombre de contacto'),
+      para: z.string().min(1).describe('Número internacional, nombre de contacto o jid de grupo (@g.us)'),
       texto: z.string().max(65536).optional().describe('Texto del mensaje'),
       adjunto: z.string().min(1).optional().describe('Ruta local del archivo adjunto'),
       voz: z.string().min(1).optional().describe('Ruta local del audio que se enviará como nota de voz'),

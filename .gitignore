@@ -36,3 +36,4 @@ app/src-tauri/recursos/
 
 # Binarios de transcripción: los arma scripts/empaquetar.mjs
 motor/nativos/
+propuestas/

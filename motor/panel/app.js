@@ -43,6 +43,8 @@
   const EXT_IMAGEN = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp']);
   const EXT_AUDIO = new Set(['ogg', 'opus', 'mp3', 'm4a', 'wav', 'aac', 'oga']);
   const EXT_VIDEO = new Set(['mp4', 'webm', 'mov', 'mkv']);
+  const LIMITE_CONTACTOS = 100;
+  const PUNTUACION_FINAL_ENLACE = new Set(['.', ',', ';', ':', '!', '?', '»', '”', '’', ']']);
 
   const estadoApp = {
     token: '',
@@ -77,6 +79,14 @@
     bandeja: { pendientes: [], salida: [], enviados: [], rechazados: [] },
     tabBandeja: 'pendientes',
     trabajoPorConfirmar: null,
+    contactosResumen: null,
+    contactosLista: [],
+    contactosTotal: null,
+    contactosDesde: 0,
+    contactosConsulta: '',
+    contactosCargando: false,
+    seqContactos: 0,
+    contactoEditando: null,
     configActual: null,
     transcripcionEstado: null,
     transcripcionOrden: [],
@@ -248,9 +258,84 @@
 
   function formatearCuenta(cuenta) {
     if (!cuenta) return 'Sin cuenta';
-    const limpio = String(cuenta).replace(/@.*$/, '');
+    const texto = String(cuenta);
+    if (texto.endsWith('@g.us')) return texto;
+    const limpio = texto.replace(/@.*$/, '');
     if (/^\d{7,16}$/.test(limpio)) return '+' + limpio;
     return limpio;
+  }
+
+  function separarPuntuacionFinalUrl(candidato) {
+    let url = candidato;
+    let cola = '';
+    while (url.length > 0) {
+      const ultimo = url[url.length - 1];
+      if (PUNTUACION_FINAL_ENLACE.has(ultimo)) {
+        cola = ultimo + cola;
+        url = url.slice(0, -1);
+        continue;
+      }
+      if (ultimo === ')') {
+        let abiertos = 0;
+        let cerrados = 0;
+        for (let i = 0; i < url.length; i++) {
+          if (url[i] === '(') abiertos++;
+          else if (url[i] === ')') cerrados++;
+        }
+        if (cerrados > abiertos) {
+          cola = ultimo + cola;
+          url = url.slice(0, -1);
+          continue;
+        }
+      }
+      break;
+    }
+    return { url, cola };
+  }
+
+  function validarHrefSeguro(urlTexto) {
+    try {
+      const parsed = new URL(urlTexto);
+      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) {
+        return urlTexto;
+      }
+    } catch (_) {
+      return null;
+    }
+    return null;
+  }
+
+  function poblarTextoConEnlaces(contenedor, texto) {
+    const valor = String(texto == null ? '' : texto);
+    const regex = /https?:\/\/[^\s<>"'`⟦⟧]+/gi;
+    let indice = 0;
+    let coincidencia;
+    while ((coincidencia = regex.exec(valor)) !== null) {
+      const inicio = coincidencia.index;
+      if (inicio > indice) {
+        contenedor.appendChild(document.createTextNode(valor.slice(indice, inicio)));
+      }
+      const bruto = coincidencia[0];
+      const { url, cola } = separarPuntuacionFinalUrl(bruto);
+      const hrefSeguro = url ? validarHrefSeguro(url) : null;
+      if (hrefSeguro) {
+        contenedor.appendChild(el('a', {
+          class: 'burbuja-enlace',
+          href: hrefSeguro,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          text: url,
+        }));
+        if (cola) contenedor.appendChild(document.createTextNode(cola));
+      } else {
+        contenedor.appendChild(document.createTextNode(bruto));
+      }
+      indice = inicio + bruto.length;
+    }
+    if (indice < valor.length) {
+      contenedor.appendChild(document.createTextNode(valor.slice(indice)));
+    }
+    return contenedor;
   }
 
   function nombreArchivoMedia(ruta) {
@@ -612,6 +697,7 @@
         }
       }, 10000);
     } else if (nombre === 'contactos') {
+      cargarResumenContactos();
       cargarContactos($('input-buscar-contactos').value.trim());
     } else if (nombre === 'ajustes') {
       cargarConfig().then(() => {
@@ -651,6 +737,9 @@
     } else if (estado === 'iniciando' || estado === 'conectando' || estado === 'reconectando') {
       clase = 'estado-pildora-alerta';
       etiqueta = estado === 'reconectando' ? 'Reconectando…' : 'Conectando…';
+    } else if (estado === 'pausado') {
+      clase = 'estado-pildora-neutro';
+      etiqueta = 'Pausado';
     } else if (estado === 'qr_vencido') {
       clase = 'estado-pildora-error';
       etiqueta = 'QR vencido';
@@ -671,11 +760,13 @@
 
     const bloqueQr = $('bloque-qr');
     const bloqueRevincular = $('bloque-revincular');
+    const bloquePausado = $('bloque-pausado');
     const bloqueTransicion = $('bloque-transicion');
     const bloqueConectado = $('bloque-conectado');
 
     bloqueQr.hidden = true;
     bloqueRevincular.hidden = true;
+    bloquePausado.hidden = true;
     bloqueTransicion.hidden = true;
     bloqueConectado.hidden = true;
 
@@ -692,17 +783,29 @@
     if (estado === 'qr_vencido' || estado === 'sesion_cerrada') {
       bloqueRevincular.hidden = false;
       $('revincular-titulo').textContent =
-        estado === 'qr_vencido' ? 'El código QR venció' : 'Sesión cerrada desde el teléfono';
+        estado === 'qr_vencido' ? 'El código QR venció' : 'Sesión cerrada';
       $('revincular-texto').textContent =
         estado === 'qr_vencido'
-          ? 'El tiempo para escanear el código terminó. Genera uno nuevo para vincular tu WhatsApp.'
-          : 'La sesión anterior fue cerrada y se apartó de forma segura sin borrar tus mensajes ni contactos.';
+          ? 'El tiempo para escanear el código terminó. Pulsa «Volver a escanear» para generar uno nuevo.'
+          : 'No hay una sesión activa en este equipo. Tus mensajes y contactos guardados se conservan intactos.';
       const errEl = $('revincular-error');
       if (est.ultimoError) {
-        errEl.textContent = 'Detalle: ' + est.ultimoError;
+        errEl.textContent = 'Detalle: ' + visibleTexto(est.ultimoError);
         errEl.hidden = false;
       } else {
         errEl.hidden = true;
+      }
+      return;
+    }
+
+    if (estado === 'pausado') {
+      bloquePausado.hidden = false;
+      const cuentaEl = $('pausado-cuenta');
+      if (est.cuenta) {
+        cuentaEl.textContent = 'Cuenta vinculada: ' + formatearCuenta(est.cuenta);
+        cuentaEl.hidden = false;
+      } else {
+        cuentaEl.hidden = true;
       }
       return;
     }
@@ -717,7 +820,7 @@
       etq.textContent = sano ? 'Saludable' : 'Latido atrasado';
       $('salud-titulo').textContent = 'WhatsApp conectado';
       $('salud-subtitulo').textContent = sano
-        ? 'El servicio local responde correctamente.'
+        ? 'El servicio local está conectado y funcionando normalmente.'
         : 'El último latido tiene más de 90 segundos. Comprueba si el servicio sigue activo.';
 
       $('estado-cuenta').textContent = formatearCuenta(est.cuenta);
@@ -854,10 +957,78 @@
       } else if (err.tipo === 'permisos') {
         mostrarAviso('aviso-estado', 'Esta acción requiere el acceso de panel (abre con btochasqui panel).', 'alerta');
       } else {
-        mostrarAviso('aviso-estado', 'No se pudo iniciar la vinculación: ' + err.message, 'error');
+        mostrarAviso('aviso-estado', 'No se pudo iniciar la vinculación: ' + visibleTexto(err.message), 'error');
       }
     } finally {
       btn.disabled = false;
+    }
+  }
+
+  async function pausarConexion() {
+    const btn = $('btn-desconectar');
+    btn.disabled = true;
+    try {
+      await api('/api/conexion/pausar', { method: 'POST', body: {} });
+      mostrarToast('Conexión pausada.');
+      await cargarEstado();
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      mostrarAviso('aviso-estado', 'No se pudo desconectar: ' + visibleTexto(err.message), 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function reanudarConexion() {
+    const btn = $('btn-conectar');
+    btn.disabled = true;
+    try {
+      await api('/api/conexion/reanudar', { method: 'POST', body: {} });
+      mostrarToast('Reconectando con WhatsApp…');
+      await cargarEstado();
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      mostrarAviso('aviso-estado', 'No se pudo reconectar: ' + visibleTexto(err.message), 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function abrirDialogoDesvincular() {
+    const dlg = $('dialogo-desvincular');
+    const input = $('input-confirmar-desvincular');
+    const btnConfirmar = $('btn-confirmar-desvincular');
+    mostrarAviso('aviso-dialogo-desvincular', '');
+    input.value = '';
+    btnConfirmar.disabled = true;
+    dlg.showModal();
+    input.focus();
+  }
+
+  async function confirmarDesvincular(ev) {
+    ev.preventDefault();
+    const input = $('input-confirmar-desvincular');
+    if ((input.value || '').trim() !== 'DESVINCULAR') return;
+
+    const btn = $('btn-confirmar-desvincular');
+    btn.disabled = true;
+    mostrarAviso('aviso-dialogo-desvincular', '');
+    try {
+      await api('/api/desvincular', { method: 'POST', body: {} });
+      $('dialogo-desvincular').close();
+      input.value = '';
+      mostrarToast('Equipo desvinculado. Tus mensajes y contactos se conservan.');
+      await cargarEstado();
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      const m = String(err.message || '');
+      const texto = m.includes('desvincular_requiere_conexion')
+        ? 'Conecta el servicio antes de desvincular: WhatsApp tiene que confirmarlo. No se cambió nada.'
+        : m.includes('desvincular_fallido')
+          ? 'WhatsApp no confirmó la desvinculación. No se cambió nada; prueba de nuevo.'
+          : 'No se pudo desvincular el equipo: ' + visibleTexto(m);
+      mostrarAviso('aviso-dialogo-desvincular', texto, 'error');
+      btn.disabled = (input.value || '').trim() !== 'DESVINCULAR';
     }
   }
 
@@ -1205,17 +1376,32 @@
     return Boolean(chatObj && String(chatObj.chat || '').endsWith('@g.us'));
   }
 
+  function normalizarDestinoEnvio(valor) {
+    const s = String(valor || '').trim();
+    if (s.endsWith('@g.us')) return s;
+    return soloDigitos(s);
+  }
+
+  function obtenerDestinoEnvio(chatObj) {
+    if (!chatObj) return '';
+    if (esChatGrupo(chatObj)) return String(chatObj.chat || '').trim();
+    return obtenerNumeroChat(chatObj);
+  }
+
   function esChatEnviable(chatObj) {
     if (!chatObj) return false;
+    if (esChatGrupo(chatObj)) {
+      return chatObj.enviable === true && Boolean(obtenerDestinoEnvio(chatObj));
+    }
     if (typeof chatObj.enviable === 'boolean') {
       return chatObj.enviable && Boolean(obtenerNumeroChat(chatObj));
     }
-    return !esChatGrupo(chatObj) && Boolean(obtenerNumeroChat(chatObj));
+    return Boolean(obtenerNumeroChat(chatObj));
   }
 
   function motivoNoEnviable(chatObj) {
     if (esChatGrupo(chatObj)) {
-      return 'Solo lectura: el envío a grupos está desactivado en BtoChasqui.';
+      return 'Solo lectura: el envío a grupos está desactivado.';
     }
     if (!obtenerNumeroChat(chatObj)) {
       return 'Solo lectura: este chat no tiene un número de teléfono asociado para enviar mensajes.';
@@ -1261,7 +1447,14 @@
   }
 
   function mensajeErrorEnvio(err) {
+    const codigo = String((err && err.datos && err.datos.error) || '');
     const raw = String((err && err.message) || '');
+    if (codigo === 'envio_a_grupos_desactivado' || raw.includes('envio_a_grupos_desactivado')) {
+      return 'El envío a grupos está desactivado. Actívalo en Ajustes.';
+    }
+    if (codigo === 'grupo_desconocido' || raw.includes('grupo_desconocido')) {
+      return 'No se puede enviar a este grupo porque no figura entre los grupos conocidos.';
+    }
     if ((err && err.status === 413) || raw.includes('adjunto_demasiado_grande')) {
       return 'El archivo supera el tamaño máximo permitido.';
     }
@@ -1301,7 +1494,7 @@
 
     return {
       id: t.id || (raw && raw.id) || '',
-      to: soloDigitos(t.to || (raw && raw.to) || ''),
+      to: normalizarDestinoEnvio(t.to || (raw && raw.to) || ''),
       text: typeof t.text === 'string' ? t.text : '',
       // /api/chat/envios no expone rutas del disco: el tipo dice si lleva archivo o voz.
       media: t.media || (t.tipo === 'archivo' ? 'archivo' : ''),
@@ -1553,6 +1746,8 @@
       cancelarGrabacionVoz();
       compositor.hidden = true;
       $('chat-solo-lectura-texto').textContent = motivoNoEnviable(chatObj);
+      const btnAjustesGrupos = $('btn-ir-ajustes-grupos');
+      if (btnAjustesGrupos) btnAjustesGrupos.hidden = !esChatGrupo(chatObj);
       soloLectura.hidden = false;
       return;
     }
@@ -1938,10 +2133,9 @@
     }
 
     if (datos && Object.prototype.hasOwnProperty.call(datos, 'texto')) {
-      cont.appendChild(el('p', {
-        class: 'transcripcion-texto',
-        text: visibleTexto(datos.texto, true),
-      }));
+      const pTrans = el('p', { class: 'transcripcion-texto' });
+      poblarTextoConEnlaces(pTrans, visibleTexto(datos.texto, true));
+      cont.appendChild(pTrans);
       cont.appendChild(el('span', {
         class: 'transcripcion-motor',
         text: etiquetaMotorTranscripcion(datos.motor),
@@ -2027,7 +2221,9 @@
     }
 
     if (m.text) {
-      burbuja.appendChild(el('p', { class: 'burbuja-texto', text: visibleTexto(m.text, true) }));
+      const pTexto = el('p', { class: 'burbuja-texto' });
+      poblarTextoConEnlaces(pTexto, visibleTexto(m.text, true));
+      burbuja.appendChild(pTexto);
     } else if (!m.media && !m.mediaError) {
       const tipoLegible = ETIQUETAS_TIPO[m.type] || visibleTexto(m.type || 'Mensaje');
       burbuja.appendChild(el('span', { class: 'burbuja-etiqueta-tipo', text: `[${tipoLegible}]` }));
@@ -2059,7 +2255,9 @@
     }
 
     if (envio.text) {
-      burbuja.appendChild(el('p', { class: 'burbuja-texto', text: visibleTexto(envio.text, true) }));
+      const pEnvio = el('p', { class: 'burbuja-texto' });
+      poblarTextoConEnlaces(pEnvio, visibleTexto(envio.text, true));
+      burbuja.appendChild(pEnvio);
     } else if (!envio.media && !envio.audio) {
       burbuja.appendChild(el('span', { class: 'burbuja-etiqueta-tipo', text: '[Mensaje]' }));
     }
@@ -2086,13 +2284,13 @@
   async function cargarConversacionActiva(chatObj, forzarScroll) {
     if (!chatObj || !chatObj.chat) return;
     const seq = ++estadoApp.seqHilo;
-    const numero = obtenerNumeroChat(chatObj);
-    const consultarEnvios = esChatEnviable(chatObj) && Boolean(numero);
+    const destino = obtenerDestinoEnvio(chatObj);
+    const consultarEnvios = esChatEnviable(chatObj) && Boolean(destino);
 
     try {
       const promMensajes = api(`/api/mensajes?chat=${encodeURIComponent(chatObj.chat)}&limite=200`);
       const promEnvios = consultarEnvios
-        ? api(`/api/chat/envios?to=${encodeURIComponent(numero)}`).catch((err) => {
+        ? api(`/api/chat/envios?to=${encodeURIComponent(destino)}`).catch((err) => {
             if (err.tipo === 'auth') throw err;
             return null;
           })
@@ -2125,7 +2323,7 @@
       }
       const ahora = Date.now();
       for (const [id, local] of estadoApp.enviosLocales.entries()) {
-        if (local.to !== numero) continue;
+        if (local.to !== destino) continue;
         if (porId.has(id)) {
           estadoApp.enviosLocales.delete(id);
           continue;
@@ -2207,10 +2405,10 @@
 
   function registrarEnvioOptimista(chatObj, respuesta, datos) {
     if (!respuesta || !respuesta.id) return;
-    const numero = obtenerNumeroChat(chatObj);
+    const destino = obtenerDestinoEnvio(chatObj);
     const local = normalizarEnvio({
       id: respuesta.id,
-      to: numero,
+      to: destino,
       text: datos.text || '',
       media: datos.tipo === 'archivo' ? (datos.fileName || 'adjunto') : '',
       audio: datos.tipo === 'voz' ? (datos.fileName || 'nota-voz.ogg') : '',
@@ -2227,8 +2425,8 @@
   async function enviarDesdeCompositor() {
     const chatObj = estadoApp.chatActivo;
     if (!chatObj || !esChatEnviable(chatObj) || estadoApp.enviandoChat || estadoApp.grabacion) return;
-    const numero = obtenerNumeroChat(chatObj);
-    if (!numero) return;
+    const destino = obtenerDestinoEnvio(chatObj);
+    if (!destino) return;
 
     const ta = $('compositor-texto');
     const texto = (ta.value || '').trim();
@@ -2243,7 +2441,7 @@
       let resp;
       if (adj) {
         const params = new URLSearchParams({
-          to: numero,
+          to: destino,
           tipo: 'archivo',
           nombre: adj.file.name || 'archivo',
         });
@@ -2261,7 +2459,7 @@
       } else {
         resp = await api('/api/chat/enviar', {
           method: 'POST',
-          body: { to: numero, text: texto },
+          body: { to: destino, text: texto },
         });
         registrarEnvioOptimista(chatObj, resp, { tipo: 'texto', text: texto });
       }
@@ -2346,15 +2544,15 @@
   }
 
   async function enviarVozChat(chatObj, blob, nombreArchivo, segundos) {
-    const numero = obtenerNumeroChat(chatObj);
-    if (!numero) return;
+    const destino = obtenerDestinoEnvio(chatObj);
+    if (!destino) return;
     mostrarAviso('compositor-aviso', '');
     estadoApp.enviandoChat = true;
     actualizarEstadoCompositor();
 
     try {
       const params = new URLSearchParams({
-        to: numero,
+        to: destino,
         tipo: 'voz',
         nombre: nombreArchivo,
         segundos: String(segundos),
@@ -2563,7 +2761,11 @@
 
   async function buscarContactosNuevoChat(consulta) {
     try {
-      const datos = await api('/api/contactos?q=' + encodeURIComponent(consulta || ''));
+      const q = String(consulta || '').trim();
+      const ruta = q
+        ? '/api/contactos?q=' + encodeURIComponent(q)
+        : '/api/contactos?limite=' + LIMITE_CONTACTOS + '&desde=0';
+      const datos = await api(ruta);
       mostrarAviso('aviso-nuevo-chat', '');
       const lista = Array.isArray(datos)
         ? datos
@@ -2757,7 +2959,8 @@
       const { trabajo: t, resultado: res } = normalizarTrabajo(rawItem);
       const numero = formatearCuenta(t.to || (res && res.to) || '');
       const nombre = visibleTexto(t.nombre || '');
-      const tituloDest = nombre ? `${nombre} (${numero})` : numero;
+      const esGrupoT = String(t.to || '').endsWith('@g.us');
+      const tituloDest = (esGrupoT ? 'GRUPO: ' : '') + (nombre ? `${nombre} (${numero})` : numero);
 
       const meta = [];
       if (t.creado) meta.push(formatearFechaHora(t.creado));
@@ -2820,6 +3023,8 @@
     const numero = formatearCuenta(trabajo.to);
     const dest = $('confirmar-destinatario');
     dest.replaceChildren();
+    // Un grupo se rotula siempre: lo verán todos sus miembros.
+    if (String(trabajo.to || '').endsWith('@g.us')) dest.append(el('strong', { text: 'GRUPO: ' }));
     if (trabajo.nombre) dest.append(el('bdi', { text: visibleTexto(trabajo.nombre) }), ' (');
     dest.append(el('bdi', { dir: 'ltr', text: numero }));
     if (trabajo.nombre) dest.append(')');
@@ -2908,48 +3113,386 @@
    * 5. Contactos
    * ------------------------------------------------------------------ */
 
-  function renderizarContactos(lista) {
+  function renderizarEncabezadoContactos() {
+    const totalEl = $('total-contactos');
+    const desgloseEl = $('desglose-origenes-contactos');
+    const resumen = estadoApp.contactosResumen;
+    const total = resumen && Number.isFinite(Number(resumen.total))
+      ? Number(resumen.total)
+      : estadoApp.contactosTotal;
+
+    if (total === null || total === undefined) {
+      totalEl.textContent = 'Libreta local unificada para que tu agente identifique a tus contactos por nombre.';
+    } else if (total === 1) {
+      totalEl.textContent = '1 contacto en la libreta';
+    } else {
+      totalEl.textContent = `${fmtNumero.format(total)} contactos en la libreta`;
+    }
+
+    const porOrigen = resumen && resumen.porOrigen && typeof resumen.porOrigen === 'object'
+      ? resumen.porOrigen
+      : null;
+    if (porOrigen) {
+      const entradas = Object.entries(porOrigen)
+        .map(([k, v]) => [k, Number(v) || 0])
+        .filter(([, cant]) => cant > 0)
+        .sort((a, b) => b[1] - a[1]);
+      if (entradas.length) {
+        desgloseEl.textContent = entradas
+          .map(([k, cant]) => `${ETIQUETAS_ORIGEN[k] || visibleTexto(k)}: ${fmtNumero.format(cant)}`)
+          .join(' · ');
+        desgloseEl.hidden = false;
+        return;
+      }
+    }
+    desgloseEl.textContent = '';
+    desgloseEl.hidden = true;
+  }
+
+  async function cargarResumenContactos() {
+    try {
+      const datos = await api('/api/contactos/resumen');
+      if (datos && typeof datos === 'object') {
+        estadoApp.contactosResumen = {
+          total: Number(datos.total) || 0,
+          porOrigen: datos.porOrigen && typeof datos.porOrigen === 'object' ? datos.porOrigen : {},
+        };
+        estadoApp.contactosTotal = estadoApp.contactosResumen.total;
+        renderizarEncabezadoContactos();
+      }
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      // Si el resumen no responde, la carga paginada mantiene el total.
+    }
+  }
+
+  function renderizarContactos(lista, opciones) {
+    const opts = opciones || {};
+    const consulta = String(opts.consulta || '');
+    const hayMas = Boolean(opts.hayMas);
     const cuerpo = $('tabla-contactos-cuerpo');
     const vacio = $('contactos-vacio');
     const contador = $('contador-contactos');
+    const paginacion = $('contactos-paginacion');
+    const pagInfo = $('contactos-paginacion-info');
+    const btnMas = $('btn-cargar-mas-contactos');
     cuerpo.replaceChildren();
 
-    contador.textContent = `${fmtNumero.format(lista.length)} contactos`;
+    const totalLibreta = estadoApp.contactosTotal !== null ? estadoApp.contactosTotal : lista.length;
+
+    if (consulta) {
+      contador.textContent = `${fmtNumero.format(lista.length)} ${lista.length === 1 ? 'resultado' : 'resultados'}`;
+    } else if (totalLibreta > 0) {
+      contador.textContent = `Mostrando ${fmtNumero.format(lista.length)} de ${fmtNumero.format(totalLibreta)}`;
+    } else {
+      contador.textContent = '0 contactos';
+    }
 
     if (!lista.length) {
-      vacio.hidden = false;
+      if (consulta) {
+        vacio.textContent = 'No se encontraron contactos con ese criterio.';
+        vacio.hidden = false;
+      } else if (totalLibreta === 0) {
+        vacio.textContent = 'No hay contactos en la libreta todavía.';
+        vacio.hidden = false;
+      } else {
+        vacio.hidden = true;
+      }
+      paginacion.hidden = true;
       return;
     }
     vacio.hidden = true;
 
     for (const c of lista) {
+      const nombreVisible = visibleTexto(c.nombre || '—');
+      const numeroVisible = c.numero ? formatearCuenta(c.numero) : '—';
       const fila = el('tr', {},
-        el('td', { class: 'dato-fuerte', text: c.nombre || '—' }),
-        el('td', { class: 'celda-numero', text: c.numero ? formatearCuenta(c.numero) : '—' }),
-        el('td', { text: c.nota || '' }),
-        el('td', { text: ETIQUETAS_ORIGEN[c.origen] || c.origen || '—' })
+        el('td', { class: 'dato-fuerte', text: nombreVisible }),
+        el('td', { class: 'celda-numero', text: numeroVisible }),
+        el('td', { text: visibleTexto(c.nota || '') }),
+        el('td', { text: ETIQUETAS_ORIGEN[c.origen] || visibleTexto(c.origen || '—') }),
+        el('td', { class: 'celda-acciones' },
+          el('button', {
+            type: 'button',
+            class: 'btn btn-peq btn-secundario btn-editar-contacto',
+            'aria-label': 'Editar contacto ' + nombreVisible,
+            onClick: () => abrirDialogoContacto(c),
+            text: 'Editar',
+          })
+        )
       );
       cuerpo.appendChild(fila);
     }
+
+    if (!consulta && hayMas) {
+      pagInfo.textContent = `Mostrando ${fmtNumero.format(lista.length)} de ${fmtNumero.format(totalLibreta)} contactos`;
+      btnMas.disabled = estadoApp.contactosCargando;
+      btnMas.textContent = estadoApp.contactosCargando ? 'Cargando…' : 'Cargar más';
+      paginacion.hidden = false;
+    } else {
+      paginacion.hidden = true;
+    }
   }
 
-  async function cargarContactos(consulta) {
+  async function cargarContactos(consulta, opciones) {
+    const q = String(consulta || '').trim();
+    const agregarPagina = Boolean(opciones && opciones.cargarMas && !q);
+    if (agregarPagina && estadoApp.contactosCargando) return;
+
+    const seq = ++estadoApp.seqContactos;
+    estadoApp.contactosConsulta = q;
+    estadoApp.contactosCargando = true;
+    if (agregarPagina) {
+      const btnMas = $('btn-cargar-mas-contactos');
+      if (btnMas) {
+        btnMas.disabled = true;
+        btnMas.textContent = 'Cargando…';
+      }
+    }
+
     try {
-      const q = encodeURIComponent(consulta || '');
-      const datos = await api('/api/contactos?q=' + q);
-      mostrarAviso('aviso-contactos', '');
-      const lista = Array.isArray(datos)
-        ? datos
-        : (datos && (datos.contactos || datos.resultados || datos.items)) || [];
-      renderizarContactos(Array.isArray(lista) ? lista : []);
+      if (q) {
+        const datos = await api('/api/contactos?q=' + encodeURIComponent(q));
+        if (seq !== estadoApp.seqContactos) return;
+        mostrarAviso('aviso-contactos', '');
+        const lista = Array.isArray(datos)
+          ? datos
+          : (datos && (datos.contactos || datos.resultados || datos.items)) || [];
+        renderizarContactos(Array.isArray(lista) ? lista : [], { consulta: q, hayMas: false });
+      } else {
+        const desdeSolicitado = agregarPagina ? estadoApp.contactosDesde : 0;
+        const datos = await api(`/api/contactos?limite=${LIMITE_CONTACTOS}&desde=${desdeSolicitado}`);
+        if (seq !== estadoApp.seqContactos) return;
+        mostrarAviso('aviso-contactos', '');
+
+        let pagina;
+        let total;
+        let desdeBase;
+        if (Array.isArray(datos)) {
+          pagina = datos;
+          total = datos.length;
+          desdeBase = 0;
+        } else {
+          pagina = datos && Array.isArray(datos.contactos)
+            ? datos.contactos
+            : (datos && Array.isArray(datos.resultados) ? datos.resultados : []);
+          total = datos && Number.isFinite(Number(datos.total))
+            ? Number(datos.total)
+            : pagina.length;
+          desdeBase = datos && Number.isFinite(Number(datos.desde))
+            ? Number(datos.desde)
+            : desdeSolicitado;
+        }
+
+        if (agregarPagina) {
+          const vistos = new Set(estadoApp.contactosLista.map((c) => String(c.numero || '')));
+          for (const item of pagina) {
+            const clave = String(item.numero || '');
+            if (clave && vistos.has(clave)) continue;
+            if (clave) vistos.add(clave);
+            estadoApp.contactosLista.push(item);
+          }
+        } else {
+          estadoApp.contactosLista = pagina.slice();
+        }
+
+        estadoApp.contactosTotal = total;
+        estadoApp.contactosDesde = desdeBase + pagina.length;
+        renderizarEncabezadoContactos();
+
+        const hayMas = pagina.length > 0 && estadoApp.contactosLista.length < total;
+        renderizarContactos(estadoApp.contactosLista, { consulta: '', hayMas });
+      }
     } catch (err) {
       if (err.tipo === 'auth') return;
       if (err.tipo === 'no_disponible') {
         mostrarAviso('aviso-contactos', err.message, 'info');
       } else if (err.tipo !== 'red') {
-        mostrarAviso('aviso-contactos', 'No se pudieron consultar los contactos: ' + err.message, 'error');
+        mostrarAviso('aviso-contactos', 'No se pudieron consultar los contactos: ' + visibleTexto(err.message), 'error');
+      }
+    } finally {
+      if (seq === estadoApp.seqContactos) {
+        estadoApp.contactosCargando = false;
+        const btnMas = $('btn-cargar-mas-contactos');
+        if (btnMas && !$('contactos-paginacion').hidden) {
+          btnMas.disabled = false;
+          btnMas.textContent = 'Cargar más';
+        }
       }
     }
+  }
+
+  function mensajeErrorContacto(err) {
+    const codigo = String((err && err.datos && err.datos.error) || '');
+    const raw = String((err && err.message) || '');
+    if (codigo === 'nombre_contacto_invalido' || raw.includes('nombre_contacto_invalido')) {
+      return 'Escribe un nombre válido para el contacto.';
+    }
+    if (codigo === 'numero_contacto_invalido' || raw.includes('numero_contacto_invalido')) {
+      return 'El número no es válido. Incluye el código de país (por ejemplo +593991234567).';
+    }
+    if (codigo === 'contacto_no_existe' || raw.includes('contacto_no_existe') || (err && err.status === 404)) {
+      return 'Este contacto ya no existe en la libreta.';
+    }
+    return raw ? 'No se pudo guardar el contacto: ' + visibleTexto(raw) : 'No se pudo guardar el contacto.';
+  }
+
+  function abrirDialogoContacto(contacto) {
+    const dlg = $('dialogo-contacto');
+    const esEdicion = Boolean(contacto && contacto.numero);
+    estadoApp.contactoEditando = esEdicion ? contacto : null;
+
+    mostrarAviso('aviso-dialogo-contacto', '');
+    $('dialogo-contacto-titulo').textContent = esEdicion ? 'Editar contacto' : 'Agregar contacto';
+    $('btn-guardar-contacto').textContent = esEdicion ? 'Guardar cambios' : 'Guardar contacto';
+
+    const inputNombre = $('input-contacto-nombre');
+    const inputNumero = $('input-contacto-numero');
+    const ayudaNumero = $('ayuda-contacto-numero');
+    const inputNota = $('input-contacto-nota');
+
+    inputNombre.value = esEdicion ? String(contacto.nombre || '') : '';
+    inputNumero.value = esEdicion ? formatearCuenta(contacto.numero) : '';
+    inputNumero.readOnly = esEdicion;
+    if (esEdicion) {
+      inputNumero.setAttribute('aria-readonly', 'true');
+      inputNumero.classList.add('campo-solo-lectura');
+      ayudaNumero.textContent = 'El número no se puede cambiar al editar.';
+    } else {
+      inputNumero.removeAttribute('aria-readonly');
+      inputNumero.classList.remove('campo-solo-lectura');
+      ayudaNumero.textContent = 'Incluye el código de país, por ejemplo +593991234567.';
+    }
+    inputNota.value = esEdicion ? String(contacto.nota || '') : '';
+
+    dlg.showModal();
+    inputNombre.focus();
+  }
+
+  async function guardarContacto(ev) {
+    ev.preventDefault();
+    const btn = $('btn-guardar-contacto');
+    const nombre = ($('input-contacto-nombre').value || '').trim();
+    const numero = ($('input-contacto-numero').value || '').trim();
+    const nota = ($('input-contacto-nota').value || '').trim();
+
+    if (!nombre) {
+      mostrarAviso('aviso-dialogo-contacto', 'Escribe un nombre válido para el contacto.', 'error');
+      $('input-contacto-nombre').focus();
+      return;
+    }
+
+    const editando = estadoApp.contactoEditando;
+    if (!editando && !numero) {
+      mostrarAviso('aviso-dialogo-contacto', 'Escribe un número con código de país.', 'error');
+      $('input-contacto-numero').focus();
+      return;
+    }
+
+    btn.disabled = true;
+    mostrarAviso('aviso-dialogo-contacto', '');
+    try {
+      if (editando) {
+        const claveNumero = String(editando.numero || '');
+        await api('/api/contactos/' + encodeURIComponent(claveNumero), {
+          method: 'PUT',
+          body: { nombre, nota },
+        });
+        mostrarToast('Contacto actualizado.');
+      } else {
+        await api('/api/contactos', {
+          method: 'POST',
+          body: { nombre, numero, nota },
+        });
+        mostrarToast('Contacto agregado.');
+      }
+      $('dialogo-contacto').close();
+      estadoApp.contactoEditando = null;
+      await Promise.all([
+        cargarResumenContactos(),
+        cargarContactos($('input-buscar-contactos').value.trim()),
+      ]);
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      mostrarAviso('aviso-dialogo-contacto', mensajeErrorContacto(err), 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function nombreDesdeContentDisposition(headerVal, respaldo) {
+    if (!headerVal) return respaldo;
+    const utf8Match = /filename\*=UTF-8''([^;\s]+)/i.exec(headerVal);
+    if (utf8Match && utf8Match[1]) {
+      try {
+        return decodeURIComponent(utf8Match[1]).replace(/[/\\]/g, '_');
+      } catch (_) {}
+    }
+    const simpleMatch = /filename="?([^";\r\n]+)"?/i.exec(headerVal);
+    if (simpleMatch && simpleMatch[1]) {
+      return simpleMatch[1].trim().replace(/[/\\]/g, '_');
+    }
+    return respaldo;
+  }
+
+  async function exportarContactos(formato) {
+    const menu = $('menu-exportar-contactos');
+    if (menu) menu.open = false;
+
+    const fmt = formato === 'csv' ? 'csv' : 'vcf';
+    mostrarAviso('aviso-contactos', '');
+
+    let resp;
+    try {
+      resp = await window.fetch('/api/contactos/exportar?formato=' + encodeURIComponent(fmt), {
+        headers: { Authorization: 'Bearer ' + estadoApp.token },
+      });
+    } catch (_) {
+      mostrarBannerRed(true, 'Sin conexión con el servicio local de BtoChasqui.');
+      return;
+    }
+
+    mostrarBannerRed(false);
+
+    if (resp.status === 401) {
+      estadoApp.token = '';
+      try {
+        window.sessionStorage.removeItem(CLAVE_TOKEN);
+      } catch (_) {}
+      mostrarPantallaAcceso('La sesión de acceso no es válida o expiró.');
+      return;
+    }
+
+    if (!resp.ok) {
+      let detalle = `Error HTTP ${resp.status}`;
+      try {
+        const ct = resp.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          const datos = await resp.json();
+          if (datos && (datos.mensaje || datos.error)) detalle = datos.mensaje || datos.error;
+        } else {
+          const txt = await resp.text();
+          if (txt) detalle = txt;
+        }
+      } catch (_) {}
+      mostrarAviso('aviso-contactos', 'No se pudo exportar la libreta: ' + visibleTexto(detalle), 'error');
+      return;
+    }
+
+    const blob = await resp.blob();
+    const nombreDefecto = fmt === 'csv' ? 'contactos-btochasqui.csv' : 'contactos-btochasqui.vcf';
+    const nombreArchivo = nombreDesdeContentDisposition(resp.headers.get('content-disposition'), nombreDefecto);
+    const url = URL.createObjectURL(blob);
+    const enlace = el('a', {
+      href: url,
+      download: nombreArchivo,
+      class: 'sr-only',
+    });
+    document.body.appendChild(enlace);
+    enlace.click();
+    enlace.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    mostrarToast(fmt === 'csv' ? 'Contactos exportados en CSV.' : 'Contactos exportados en vCard.');
   }
 
   function formatearResumenImportacion(res) {
@@ -2983,7 +3526,10 @@
       const res = await api('/api/contactos/importar', { method: 'POST', body: cuerpo });
       caja.className = 'aviso aviso-sano';
       caja.textContent = formatearResumenImportacion(res);
-      await cargarContactos($('input-buscar-contactos').value.trim());
+      await Promise.all([
+        cargarResumenContactos(),
+        cargarContactos($('input-buscar-contactos').value.trim()),
+      ]);
     } catch (err) {
       if (err.tipo === 'auth') return;
       caja.className = 'aviso ' + (err.tipo === 'no_disponible' ? 'aviso-info' : 'aviso-error');
@@ -3343,6 +3889,8 @@
     const chatCfg = cfg.chat && typeof cfg.chat === 'object' ? cfg.chat : {};
     $('cfg-chat-envio-directo').checked = chatCfg.envioDirecto !== false;
     $('cfg-media').checked = cfg.descargarMedia !== false;
+    const gruposCfg = cfg.grupos && typeof cfg.grupos === 'object' ? cfg.grupos : {};
+    $('cfg-grupos-permitir-envio').checked = Boolean(gruposCfg.permitirEnvio);
 
     const trans = cfg.transcripcion && typeof cfg.transcripcion === 'object' ? cfg.transcripcion : {};
     $('cfg-trans-activa').checked = Boolean(trans.activa);
@@ -3396,6 +3944,9 @@
       chat: {
         envioDirecto: $('cfg-chat-envio-directo').checked,
       },
+      grupos: {
+        permitirEnvio: $('cfg-grupos-permitir-envio').checked,
+      },
       transcripcion: {
         activa: $('cfg-trans-activa').checked,
         orden: estadoApp.transcripcionOrden.slice(),
@@ -3408,6 +3959,7 @@
     try {
       const guardado = await api('/api/config', { method: 'PUT', body: cambios });
       mostrarAviso('aviso-ajustes', 'Ajustes guardados correctamente.', 'sano');
+      estadoApp.firmaListaChats = '';
       if (guardado && typeof guardado === 'object') {
         rellenarFormularioConfig(guardado);
       }
@@ -3472,6 +4024,23 @@
 
     $('btn-refrescar-estado').addEventListener('click', () => cargarEstado());
     $('btn-generar-qr').addEventListener('click', () => solicitarNuevoQr());
+    $('btn-desconectar').addEventListener('click', () => pausarConexion());
+    $('btn-conectar').addEventListener('click', () => reanudarConexion());
+    $('btn-desvincular').addEventListener('click', () => abrirDialogoDesvincular());
+    $('btn-cancelar-desvincular').addEventListener('click', () => $('dialogo-desvincular').close());
+    $('dialogo-desvincular').addEventListener('click', (ev) => {
+      if (ev.target === $('dialogo-desvincular')) $('dialogo-desvincular').close();
+    });
+    $('input-confirmar-desvincular').addEventListener('input', (ev) => {
+      $('btn-confirmar-desvincular').disabled = (ev.target.value || '').trim() !== 'DESVINCULAR';
+    });
+    $('form-desvincular').addEventListener('submit', confirmarDesvincular);
+
+    $('btn-ir-ajustes-grupos').addEventListener('click', () => {
+      cambiarVista('ajustes');
+      const chk = $('cfg-grupos-permitir-envio');
+      if (chk) chk.focus();
+    });
 
     $('btn-refrescar-resumen').addEventListener('click', () => cargarResumen());
 
@@ -3551,6 +4120,35 @@
     $('input-archivo-contactos').addEventListener('change', manejarArchivoContactos);
     $('btn-importar-macos').addEventListener('click', () => ejecutarImportacionContactos({ formato: 'macos' }));
     $('btn-importar-whatsapp').addEventListener('click', () => ejecutarImportacionContactos({ formato: 'whatsapp' }));
+    $('btn-agregar-contacto').addEventListener('click', () => abrirDialogoContacto(null));
+    $('btn-cancelar-contacto').addEventListener('click', () => {
+      estadoApp.contactoEditando = null;
+      $('dialogo-contacto').close();
+    });
+    $('dialogo-contacto').addEventListener('click', (ev) => {
+      if (ev.target === $('dialogo-contacto')) {
+        estadoApp.contactoEditando = null;
+        $('dialogo-contacto').close();
+      }
+    });
+    $('form-contacto').addEventListener('submit', guardarContacto);
+    $('btn-cargar-mas-contactos').addEventListener('click', () => {
+      cargarContactos('', { cargarMas: true });
+    });
+    $('btn-exportar-vcf').addEventListener('click', () => exportarContactos('vcf'));
+    $('btn-exportar-csv').addEventListener('click', () => exportarContactos('csv'));
+    document.addEventListener('click', (ev) => {
+      const menu = $('menu-exportar-contactos');
+      if (menu && menu.open && !menu.contains(ev.target)) {
+        menu.open = false;
+      }
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') {
+        const menu = $('menu-exportar-contactos');
+        if (menu && menu.open) menu.open = false;
+      }
+    });
 
     $('form-buscar-contactos').addEventListener('submit', (ev) => {
       ev.preventDefault();

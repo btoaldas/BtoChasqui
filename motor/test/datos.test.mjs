@@ -148,3 +148,36 @@ test('cupos: tamaño máximo de adjunto y número de pendientes, antes de copiar
   assert.throws(() => d.crearTrabajo({ to: '593991234567', text: 'tres' }, { home: h }), /demasiados_pendientes/);
   assert.throws(() => d.guardarConfig({ maxAdjuntoMB: 0 }, h), /maxAdjuntoMB/);
 });
+
+test('005: config.grupos.permitirEnvio es false por defecto, validado y controla envíos a grupos', () => {
+  const h = tmpHome(); const r = d.prepararHome(h);
+  const grupo = '120363000000000001@g.us';
+  const desconocido = '120363999999999999@g.us';
+  fs.writeFileSync(r.grupos, JSON.stringify({ [grupo]: 'Equipo' }));
+
+  assert.deepEqual(d.leerConfig(h).grupos, { permitirEnvio: false });
+  assert.throws(() => d.guardarConfig({ grupos: { permitirEnvio: 'si' } }, h), /config_invalida: grupos/);
+  assert.throws(() => d.guardarConfig({ grupos: { otra: true } }, h), /config_invalida: grupos/);
+
+  // Apagado: cualquier envío a grupo falla con envio_a_grupos_desactivado.
+  assert.throws(() => d.crearTrabajo({ to: grupo, text: 'hola' }, { home: h }), /envio_a_grupos_desactivado/);
+  assert.throws(() => d.crearTrabajoDesdeBytes({ to: grupo, text: 'hola' }, { home: h, humano: true }), /envio_a_grupos_desactivado/);
+
+  // Encendido: desconocido → grupo_desconocido; conocido humano → salida; conocido agente → siempre pendientes.
+  d.guardarConfig({ grupos: { permitirEnvio: true }, aprobacion: 'automatica' }, h);
+  assert.throws(() => d.crearTrabajo({ to: desconocido, text: 'hola' }, { home: h }), /grupo_desconocido/);
+  assert.throws(() => d.crearTrabajo({ to: 'abc@g.us', text: 'hola' }, { home: h }), /trabajo_invalido: to/);
+
+  const agente = d.crearTrabajo({ to: grupo, text: 'propuesta' }, { origen: 'api', home: h });
+  assert.equal(agente.estado, 'pendiente', 'agente a grupo siempre pendiente incluso con aprobación automática');
+  assert.equal(agente.trabajo.to, grupo);
+  assert.equal(agente.trabajo.nombre, 'Equipo');
+
+  const humano = d.crearTrabajoDesdeBytes({ to: grupo, text: 'directo' }, { origen: 'panel-chat', home: h, humano: true });
+  assert.equal(humano.estado, 'en_cola', 'humano a grupo sigue envioDirecto=true');
+  assert.equal(humano.trabajo.to, grupo);
+
+  d.guardarConfig({ chat: { envioDirecto: false } }, h);
+  const humanoPend = d.crearTrabajoDesdeBytes({ to: grupo, text: 'espera' }, { origen: 'panel-chat', home: h, humano: true });
+  assert.equal(humanoPend.estado, 'pendiente', 'humano a grupo sigue envioDirecto=false');
+});

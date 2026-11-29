@@ -596,6 +596,29 @@ code {
   font-size: 0.9rem;
 }
 
+.campo-solo-lectura {
+  background: var(--superficie-sutil);
+  color: var(--texto-secundario);
+}
+
+.btn-enlace {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--acento);
+  font: inherit;
+  font-weight: 600;
+  padding: 0 2px;
+  margin-left: 6px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.btn-enlace:hover {
+  color: var(--acento-hover);
+}
+
 /* 1. Estado / QR */
 .qr-columnas {
   display: grid;
@@ -676,6 +699,26 @@ code {
 
 .punto-grande-error {
   background: var(--peligro);
+}
+
+.punto-grande-neutro {
+  background: var(--texto-tenue);
+}
+
+.bloque-pausado-cabecera {
+  width: 100%;
+}
+
+.conexion-acciones {
+  padding-top: 14px;
+  border-top: 1px solid var(--borde);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lista-desvincular {
+  gap: 6px;
 }
 
 .etiqueta {
@@ -1190,6 +1233,17 @@ code {
 .burbuja-texto {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.burbuja-enlace {
+  color: var(--info);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
+.burbuja-enlace:hover {
+  opacity: 0.82;
 }
 
 .burbuja-etiqueta-tipo {
@@ -1788,6 +1842,88 @@ code {
   white-space: nowrap;
 }
 
+.col-acciones,
+.celda-acciones {
+  width: 1%;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.contactos-total-encabezado {
+  font-weight: 600;
+  color: var(--texto);
+}
+
+.contactos-desglose {
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.contactos-cabecera-acciones {
+  align-items: center;
+}
+
+.menu-desplegable {
+  position: relative;
+}
+
+.menu-desplegable > summary {
+  list-style: none;
+}
+
+.menu-desplegable > summary::-webkit-details-marker {
+  display: none;
+}
+
+.menu-caret {
+  font-size: 0.78rem;
+  opacity: 0.8;
+}
+
+.menu-desplegable-lista {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  min-width: 168px;
+  z-index: 40;
+  background: var(--superficie);
+  border: 1px solid var(--borde-fuerte);
+  border-radius: var(--radio-peq);
+  box-shadow: var(--sombra-dialogo);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.menu-desplegable-item {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--texto);
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  width: 100%;
+}
+
+.menu-desplegable-item:hover {
+  background: var(--superficie-sutil);
+}
+
+.contactos-paginacion {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px solid var(--borde);
+}
+
 /* 6. Ajustes */
 .formulario-ajustes {
   gap: 18px;
@@ -1878,6 +2014,11 @@ code {
 .campo-check label {
   font-weight: 600;
   cursor: pointer;
+}
+
+.grupos-config {
+  padding-top: 16px;
+  border-top: 1px solid var(--borde);
 }
 
 .transcripcion-config {

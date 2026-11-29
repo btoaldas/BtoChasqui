@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-export const VERSION = '0.3.0';
+export const VERSION = '0.4.0';
 const ES_WINDOWS = process.platform === 'win32';
 
 const MOTORES_VALIDOS = Object.freeze(['whisper', 'apple', 'comando']);
@@ -26,10 +26,12 @@ export const CONFIG_DEFECTO = Object.freeze({
     modelo: 'large-v3-turbo-q5_0',
   }),
   chat: { envioDirecto: true },
+  grupos: Object.freeze({ permitirEnvio: false }),
 });
 
 const CARPETAS_BANDEJA = ['pendientes', 'salida', 'enviados', 'rechazados'];
 const RE_ID = /^\d{8}-\d{6}-[0-9a-f]{6}$/;
+export const RE_JID_GRUPO = /^\d{5,25}(-\d{5,15})?@g\.us$/;
 
 export function homeDefecto() {
   return process.env.BTOCHASQUI_HOME || path.join(os.homedir(), '.btochasqui');
@@ -117,6 +119,7 @@ export function leerConfig(home = homeDefecto()) {
     ...CONFIG_DEFECTO, ...leida,
     transcripcion: { ...CONFIG_DEFECTO.transcripcion, ...t, orden },
     chat: { ...CONFIG_DEFECTO.chat, ...(leida.chat || {}) },
+    grupos: { ...CONFIG_DEFECTO.grupos, ...(leida.grupos || {}) },
   };
 }
 
@@ -142,6 +145,7 @@ function validarConfig(c) {
     throw new Error('config_invalida: transcripcion.modelo');
   }
   if (typeof c.chat?.envioDirecto !== 'boolean') throw new Error('config_invalida: chat');
+  if (typeof c.grupos?.permitirEnvio !== 'boolean') throw new Error('config_invalida: grupos');
 }
 
 export function guardarConfig(cambios, home = homeDefecto()) {
@@ -165,6 +169,14 @@ export function guardarConfig(cambios, home = homeDefecto()) {
     const desconocidasChat = Object.keys(cambios.chat).filter(k => !Object.hasOwn(CONFIG_DEFECTO.chat, k));
     if (desconocidasChat.length) throw new Error(`config_invalida: chat.${desconocidasChat.join(', ')}`);
     nueva.chat = { ...actual.chat, ...cambios.chat };
+  }
+  if (cambios?.grupos !== undefined) {
+    if (!cambios.grupos || typeof cambios.grupos !== 'object' || Array.isArray(cambios.grupos)) {
+      throw new Error('config_invalida: grupos');
+    }
+    const desconocidasGrupos = Object.keys(cambios.grupos).filter(k => !Object.hasOwn(CONFIG_DEFECTO.grupos, k));
+    if (desconocidasGrupos.length) throw new Error(`config_invalida: grupos.${desconocidasGrupos.join(', ')}`);
+    nueva.grupos = { ...actual.grupos, ...cambios.grupos };
   }
   validarConfig(nueva);
   escribirJsonAtomico(rutas(home).config, nueva);
@@ -300,12 +312,41 @@ function archivoExistente(ruta, campo, home, opciones) {
   return real;
 }
 
+export function nombreGrupoConocido(jid, home = homeDefecto()) {
+  const texto = String(jid ?? '').trim();
+  if (!RE_JID_GRUPO.test(texto)) return null;
+  const grupos = leerJson(rutas(home).grupos, {});
+  if (!grupos || typeof grupos !== 'object' || !Object.hasOwn(grupos, texto)) return null;
+  const valor = grupos[texto];
+  const nombre = typeof valor === 'string'
+    ? valor.trim()
+    : String(valor?.nombre || valor?.subject || valor?.name || '').trim();
+  return nombre || null;
+}
+
+export function validarDestino(rawTo, home = homeDefecto()) {
+  const texto = String(rawTo ?? '').trim();
+  if (texto.endsWith('@g.us')) {
+    if (!RE_JID_GRUPO.test(texto)) throw new Error('trabajo_invalido: to');
+    if (!leerConfig(home).grupos.permitirEnvio) throw new Error('envio_a_grupos_desactivado');
+    const nombre = nombreGrupoConocido(texto, home);
+    if (!nombre) throw new Error('grupo_desconocido');
+    return { to: texto, nombreGrupo: nombre };
+  }
+  const to = texto.replace(/[^0-9]/g, '');
+  if (to.length < 6 || to.length > 20) throw new Error('trabajo_invalido: to');
+  return { to, nombreGrupo: null };
+}
+
 // opciones.idTrabajo: solo al revalidar un trabajo guardado (servicio), para aceptar su copia.
 export function validarTrabajo(datos, home = homeDefecto(), opciones = {}) {
-  const to = String(datos?.to ?? '').replace(/[^0-9]/g, '');
-  if (to.length < 6 || to.length > 20) throw new Error('trabajo_invalido: to');
+  const { to, nombreGrupo } = validarDestino(datos?.to, home);
   const t = { to };
-  if (datos.nombre != null) t.nombre = String(datos.nombre).slice(0, 200);
+  // En un grupo manda su nombre real: un nombre puesto por quien propone no puede
+  // hacer pasar el grupo por una persona al aprobar.
+  if (nombreGrupo) t.nombre = nombreGrupo.slice(0, 200);
+  else if (datos.nombre != null && datos.nombre !== '') t.nombre = String(datos.nombre).slice(0, 200);
+  else if (datos.nombre != null) t.nombre = '';
   if (datos.text != null && datos.text !== '') {
     t.text = String(datos.text);
     if (t.text.length > 65536) throw new Error('trabajo_invalido: text demasiado largo');
@@ -338,9 +379,10 @@ function comprobarCupo(r, config) {
 
 function destinoDe(config, trabajo, humano) {
   if (humano) return config.chat.envioDirecto ? 'salida' : 'pendientes';
-  // La aprobación automática cubre solo texto: un adjunto o una nota de voz siempre
-  // espera a una persona (un agente manipulado no puede sacar archivos solo).
-  const automatica = config.aprobacion === 'automatica' && !trabajo.media && !trabajo.audio;
+  // La aprobación automática cubre solo texto a chats individuales: un adjunto,
+  // una nota de voz o un grupo siempre esperan a una persona.
+  const esGrupo = RE_JID_GRUPO.test(String(trabajo.to ?? ''));
+  const automatica = config.aprobacion === 'automatica' && !trabajo.media && !trabajo.audio && !esGrupo;
   return automatica ? 'salida' : 'pendientes';
 }
 
@@ -390,10 +432,10 @@ export function crearTrabajo(datos, { origen = 'api', home = homeDefecto(), huma
 export function crearTrabajoDesdeBytes(datos, { origen = 'panel-chat', home = homeDefecto(), humano = false } = {}) {
   const r = prepararHome(home);
   const config = leerConfig(home);
-  const to = String(datos?.to ?? '').replace(/[^0-9]/g, '');
-  if (to.length < 6 || to.length > 20) throw new Error('trabajo_invalido: to');
+  const { to, nombreGrupo } = validarDestino(datos?.to, home);
   const trabajo = { id: nuevoId(), creado: new Date().toISOString(), origen, to };
   if (datos.nombre != null && datos.nombre !== '') trabajo.nombre = String(datos.nombre).slice(0, 200);
+  else if (nombreGrupo) trabajo.nombre = nombreGrupo.slice(0, 200);
   if (datos.text != null && datos.text !== '') {
     trabajo.text = String(datos.text);
     if (trabajo.text.length > 65536) throw new Error('trabajo_invalido: text demasiado largo');

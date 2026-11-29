@@ -7,12 +7,14 @@ import { setTimeout as esperar } from 'node:timers/promises';
 import { createInterface } from 'node:readline/promises';
 import {
   VERSION,
+  RE_JID_GRUPO,
   crearTrabajo,
   homeDefecto,
   leerConfig,
   leerEstado,
   leerMensajes,
   leerToken,
+  nombreGrupoConocido,
   pruebaIdentidad,
   listarBandeja,
   moverTrabajo,
@@ -37,16 +39,20 @@ Uso: btochasqui <orden> [opciones]
 
   servicio [--supervisar]              Ejecuta el servicio
   vincular                              Muestra el QR hasta conectar
+  desvincular                           Cierra sesión en WhatsApp y aparta la sesión local
   estado [--json]                       Muestra el estado local
   chats [--json]                        Lista los chats conocidos
-  chat [contacto|número]                Chat interactivo en la terminal
+  chat [contacto|número|grupo]          Chat interactivo en la terminal
   leer [--chat X] [--de X] [--limite N] [--json]
   enviar <número|nombre> <texto> [--adjunto ruta] [--voz ruta] [--json]
   bandeja [--json]                      Muestra trabajos de envío
   aprobar <id>                          Confirma en una terminal interactiva
   rechazar <id>                         Rechaza un trabajo pendiente
   contactos buscar <texto> [--json]
+  contactos agregar <nombre> <número> [nota] [--json]
+  contactos editar <número> --nombre <nombre> [--nota <nota>] [--json]
   contactos importar <archivo.vcf|csv> | --macos | --whatsapp [--json]
+  contactos exportar --formato vcf|csv [archivo] [--json]
   estadisticas [--json]
   transcribir <archivo> [--motor whisper|apple|comando] [--json]
   modelos [listar|descargar <clave>|pausar|quitar <clave>] [--json]
@@ -195,6 +201,8 @@ function destinoNormalizado(destino) {
 }
 
 async function resolverDestino(entrada, home) {
+  const limpio = String(entrada ?? '').trim();
+  if (limpio.endsWith('@g.us')) return { to: limpio };
   const contactos = await cargar('./contactos.mjs', 'contactos');
   if (typeof contactos.resolverDestino !== 'function') fallo('modulo_invalido: contactos.resolverDestino');
   return destinoNormalizado(await contactos.resolverDestino(entrada, home));
@@ -245,8 +253,9 @@ async function ordenAprobar(args, { home, stdin, stdout }) {
   escribir(stdout, `----- Texto (${texto.length} caracteres) -----`);
   for (const linea of (texto || '(sin texto)').split('\n')) escribir(stdout, `| ${visible(linea)}`);
   escribir(stdout, '----- Fin del texto -----');
-  escribir(stdout, `Destinatario: ${visible(trabajo.nombre || '(sin nombre)')}`);
-  escribir(stdout, `Número: ${visible(trabajo.to)}`);
+  const esGrupo = String(trabajo.to || '').endsWith('@g.us');
+  escribir(stdout, `Destinatario: ${esGrupo ? 'GRUPO ' : ''}${visible(trabajo.nombre || '(sin nombre)')}`);
+  escribir(stdout, `${esGrupo ? 'Grupo' : 'Número'}: ${visible(trabajo.to)}`);
   escribir(stdout, `Adjunto: ${visible(trabajo.media || trabajo.audio || '(ninguno)')}`);
   const interfaz = createInterface({ input: stdin, output: stdout });
   let respuesta;
@@ -315,6 +324,18 @@ function partirRutaYResto(texto) {
 }
 
 async function resolverConversacion(entrada, home, stderr) {
+  const limpio = String(entrada ?? '').trim();
+  if (limpio.endsWith('@g.us')) {
+    if (!RE_JID_GRUPO.test(limpio)) fallo('trabajo_invalido: to');
+    const nombre = nombreGrupoConocido(limpio, home);
+    const permitir = leerConfig(home).grupos.permitirEnvio;
+    return {
+      chat: limpio,
+      to: limpio,
+      nombre,
+      enviable: Boolean(permitir && nombre),
+    };
+  }
   let destino;
   try {
     destino = await resolverDestino(entrada, home);
@@ -355,9 +376,21 @@ async function ordenChat(args, { home, stdin, stdout, stderr, sondeoMs = 2000 })
       if (conv.codigo) return conv.codigo;
     } else {
       const dirSesion = rutas(home).sesion;
+      const permitirGrupos = leerConfig(home).grupos.permitirEnvio;
       const recientes = construirChats(home).slice(0, 20).map(c => {
         const numero = numeroDeChat(c.chat, dirSesion);
-        return { ...c, numero, enviable: Boolean(numero) };
+        if (numero) return { ...c, numero, to: numero, enviable: true };
+        const nombreGrupo = nombreGrupoConocido(c.chat, home);
+        if (nombreGrupo) {
+          return {
+            ...c,
+            nombre: c.nombre === c.chat ? nombreGrupo : c.nombre,
+            numero: null,
+            to: c.chat,
+            enviable: Boolean(permitirGrupos),
+          };
+        }
+        return { ...c, numero: null, to: null, enviable: false };
       });
       if (!recientes.length) {
         escribir(stdout, 'No hay chats registrados. Abre uno con: btochasqui chat <contacto|número>');
@@ -365,7 +398,7 @@ async function ordenChat(args, { home, stdin, stdout, stderr, sondeoMs = 2000 })
       }
       for (const [i, c] of recientes.entries()) {
         const ultimo = String(c.ultimo?.text || '').replaceAll('\n', ' ').slice(0, 60);
-        const etiqueta = c.enviable ? c.numero : `${c.chat} [solo lectura]`;
+        const etiqueta = c.enviable ? (c.numero || c.chat) : `${c.chat} [solo lectura]`;
         escribir(stdout, `${i + 1}. ${visible(c.nombre)} (${visible(etiqueta)})${ultimo ? ` — ${ultimo}` : ''}`);
       }
       escribir(stdout, 'Elige un número de la lista, escribe un contacto/número o pulsa Enter para salir:');
@@ -375,7 +408,7 @@ async function ordenChat(args, { home, stdin, stdout, stderr, sondeoMs = 2000 })
       const idx = /^\d+$/.test(elegido) ? Number(elegido) : 0;
       if (idx >= 1 && idx <= recientes.length) {
         const c = recientes[idx - 1];
-        conv = { chat: c.chat, to: c.numero, nombre: c.nombre !== c.chat ? c.nombre : null, enviable: c.enviable };
+        conv = { chat: c.chat, to: c.to, nombre: c.nombre !== c.chat ? c.nombre : null, enviable: c.enviable };
       } else {
         conv = await resolverConversacion(elegido, home, stderr);
         if (conv.codigo) return conv.codigo;
@@ -459,7 +492,8 @@ function imprimirBandeja(bandeja, stdout, json) {
   for (const nombre of ['pendientes', 'salida', 'enviados', 'rechazados']) {
     escribir(stdout, `${nombre}: ${bandeja[nombre].length}`);
     for (const trabajo of bandeja[nombre]) {
-      escribir(stdout, `  ${trabajo.id} → ${visible(trabajo.nombre || trabajo.to)}: ${visible(trabajo.text || trabajo.media || trabajo.audio || '')}`);
+      const grupo = String(trabajo.to || '').endsWith('@g.us') ? 'GRUPO ' : '';
+      escribir(stdout, `  ${trabajo.id} → ${grupo}${visible(trabajo.nombre || trabajo.to)}: ${visible(trabajo.text || trabajo.media || trabajo.audio || '')}`);
     }
   }
 }
@@ -473,6 +507,43 @@ async function ordenContactos(args, { home, stdout, json }) {
     if (json) salidaJson(stdout, resultado);
     else if (!resultado.length) escribir(stdout, 'No hay coincidencias.');
     else for (const contacto of resultado) escribir(stdout, candidatoLegible(contacto));
+    return 0;
+  }
+  if (suborden === 'agregar') {
+    if (args.length < 2 || args.some(a => a.startsWith('--'))) {
+      fallo('uso: btochasqui contactos agregar <nombre> <número> [nota]', 2);
+    }
+    const [nombre, numero, ...restoNota] = args;
+    const resultado = await contactos.agregar(nombre, numero, restoNota.join(' '), home);
+    if (json) salidaJson(stdout, resultado);
+    else escribir(stdout, `Contacto guardado: ${candidatoLegible(resultado)}`);
+    return 0;
+  }
+  if (suborden === 'editar') {
+    const nombre = extraerValor(args, '--nombre');
+    const nota = extraerValor(args, '--nota');
+    if (args.length !== 1 || !nombre || args[0].startsWith('--')) {
+      fallo('uso: btochasqui contactos editar <número> --nombre <nombre> [--nota <nota>]', 2);
+    }
+    const resultado = await contactos.editar(args[0], { nombre, nota }, home);
+    if (json) salidaJson(stdout, resultado);
+    else escribir(stdout, `Contacto actualizado: ${candidatoLegible(resultado)}`);
+    return 0;
+  }
+  if (suborden === 'exportar') {
+    const formato = extraerValor(args, '--formato');
+    if (!formato || args.length > 1 || args.some(a => a.startsWith('--'))) {
+      fallo('uso: btochasqui contactos exportar --formato vcf|csv [archivo]', 2);
+    }
+    const contenido = await contactos.exportar(home, formato);
+    if (args.length === 1) {
+      const destino = path.resolve(args[0]);
+      fs.writeFileSync(destino, contenido, { flag: 'wx', mode: 0o600 });
+      if (json) salidaJson(stdout, { ok: true, archivo: destino, formato: formato.toLowerCase() });
+      else escribir(stdout, `Exportado en ${destino}`);
+    } else {
+      stdout.write(contenido);
+    }
     return 0;
   }
   if (suborden === 'importar') {
@@ -495,7 +566,30 @@ async function ordenContactos(args, { home, stdout, json }) {
     else salidaJson(stdout, resultado);
     return 0;
   }
-  fallo('uso: btochasqui contactos buscar|importar ...', 2);
+  fallo('uso: btochasqui contactos buscar|agregar|editar|importar|exportar ...', 2);
+}
+
+async function ordenDesvincular(args, { home, stdin, stdout, json }) {
+  sinArgumentos(args, 'btochasqui desvincular');
+  if (!stdin.isTTY || !stdout.isTTY) fallo('desvincular_requiere_terminal', 2);
+  if (!servicioVivo(home)) fallo('servicio_detenido: inicia el servicio para desvincular este equipo');
+  escribir(stdout, 'Esto cerrará la sesión en WhatsApp y apartará la sesión local.');
+  const interfaz = createInterface({ input: stdin, output: stdout });
+  let respuesta;
+  try {
+    respuesta = await interfaz.question('Escribe "desvincular" para confirmar: ');
+  } finally {
+    interfaz.close();
+  }
+  if (respuesta.trim().toLowerCase() !== 'desvincular') {
+    escribir(stdout, 'Cancelado; la sesión sigue activa.');
+    return 0;
+  }
+  const { base, token } = await conexionServicio(home);
+  const resultado = await pedirApi(base, token, '/api/desvincular', { method: 'POST', body: '{}' });
+  if (json) salidaJson(stdout, resultado);
+  else escribir(stdout, 'Equipo desvinculado; la sesión local se apartó.');
+  return 0;
 }
 
 async function mostrarQr(qr, stdout) {
@@ -905,6 +999,8 @@ async function despachar(orden, args, contexto) {
     case 'vincular':
       sinArgumentos(args, 'btochasqui vincular');
       return ordenVincular(contexto);
+    case 'desvincular':
+      return ordenDesvincular(args, contexto);
     case 'estado':
       sinArgumentos(args, 'btochasqui estado');
       mostrarEstado(leerEstado(home), stdout, json);

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
 import {
   homeDefecto, rutas, pruebaIdentidad, leerConfig, guardarConfig, leerToken, leerEstado, leerMensajes,
-  crearTrabajo, crearTrabajoDesdeBytes, moverTrabajo, listarBandeja,
+  crearTrabajo, crearTrabajoDesdeBytes, moverTrabajo, listarBandeja, RE_JID_GRUPO, validarDestino,
 } from './datos.mjs';
 import { resolverLid } from './mensajes.mjs';
 import { transcribir, estadoMotores, leerCacheTranscripcion } from './transcribir.mjs';
@@ -62,7 +62,10 @@ class Fallo extends Error {
 // del mensaje, como hace datos.mjs (`trabajo_invalido: to`).
 const ESTADO_POR_CODIGO = {
   contacto_ambiguo: 409, ya_vinculado: 409, descarga_en_curso: 409,
-  no_existe: 404, archivo_no_existe: 404, contacto_no_encontrado: 404,
+  envio_a_grupos_desactivado: 403,
+  desvincular_requiere_conexion: 409,
+  desvincular_fallido: 502,
+  no_existe: 404, archivo_no_existe: 404, contacto_no_encontrado: 404, contacto_no_existe: 404,
   adjunto_demasiado_grande: 413,
   disco_insuficiente: 507,
 };
@@ -237,11 +240,69 @@ async function vincular({ servicio }) {
   return { ok: true };
 }
 
+async function pausarConexion({ servicio, home }) {
+  if (!servicio?.pausar) throw new Fallo(503, 'servicio_no_disponible');
+  await servicio.pausar();
+  return { ok: true, estado: leerEstado(home).estado };
+}
+
+async function reanudarConexion({ servicio, home }) {
+  if (!servicio?.reanudar) throw new Fallo(503, 'servicio_no_disponible');
+  await servicio.reanudar();
+  return { ok: true, estado: leerEstado(home).estado };
+}
+
+async function desvincular({ servicio, home }) {
+  if (!servicio?.desvincular) throw new Fallo(503, 'servicio_no_disponible');
+  await servicio.desvincular();
+  return { ok: true, estado: leerEstado(home).estado };
+}
+
+// El agente busca como siempre (20 resultados); la libreta completa y los límites
+// amplios son del panel, para que el agente no la vuelque entera.
+async function contactosConsulta({ consulta, home, rol }) {
+  const mod = await modulo('./contactos.mjs');
+  const q = consulta.get('q');
+  const limite = rol === 'panel' ? consulta.get('limite') : null;
+  if (q != null && q.trim() !== '') {
+    return mod.buscar(q, home, limite != null && limite !== '' ? { limite: Number(limite) } : {});
+  }
+  if (rol !== 'panel') throw new Fallo(403, 'requiere_token_panel');
+  return mod.listar(home, {
+    limite: consulta.get('limite') ?? undefined,
+    desde: consulta.get('desde') ?? undefined,
+  });
+}
+
+async function contactosAgregar({ cuerpo, home }) {
+  return (await modulo('./contactos.mjs')).agregar(cuerpo.nombre, cuerpo.numero, cuerpo.nota ?? '', home);
+}
+
+async function contactosEditar({ params, cuerpo, home }) {
+  let numero;
+  try { numero = decodeURIComponent(params[0]); } catch { throw new Fallo(400, 'numero_contacto_invalido'); }
+  return (await modulo('./contactos.mjs')).editar(numero, { nombre: cuerpo.nombre, nota: cuerpo.nota }, home);
+}
+
+async function contactosExportar({ consulta, home, res }) {
+  const formato = String(consulta.get('formato') ?? '').toLowerCase();
+  const contenido = (await modulo('./contactos.mjs')).exportar(home, formato);
+  const buf = Buffer.from(contenido, 'utf8');
+  const tipo = formato === 'vcf' ? 'text/vcard; charset=utf-8' : 'text/csv; charset=utf-8';
+  res.writeHead(200, {
+    'Content-Type': tipo,
+    'Content-Disposition': `attachment; filename="btochasqui-contactos.${formato}"`,
+    'Content-Length': buf.length,
+  });
+  res.end(buf);
+}
+
 // Recorre mensajes.jsonl sin cargarlo entero. `noLeidosAprox` cuenta los recibidos
 // desde el último mensaje propio del chat: lo leído no se guarda.
 async function chats({ home }) {
   const r = rutas(home);
   if (!fs.existsSync(r.mensajes)) return [];
+  const permitirGrupos = leerConfig(home).grupos.permitirEnvio;
   // Un grupos.json ausente o dañado solo deja los grupos sin nombre.
   let grupos = {};
   try { grupos = JSON.parse(fs.readFileSync(r.grupos, 'utf8')) || {}; } catch {}
@@ -269,6 +330,13 @@ async function chats({ home }) {
     } else if (mLid) {
       c.numero = resolverLid(mLid[1], r.sesion);
       c.enviable = Boolean(c.numero);
+    } else if (RE_JID_GRUPO.test(c.chat)) {
+      c.numero = null;
+      const valor = Object.hasOwn(grupos, c.chat) ? grupos[c.chat] : null;
+      const conocido = Boolean(typeof valor === 'string'
+        ? valor.trim()
+        : (valor?.nombre || valor?.subject || valor?.name));
+      c.enviable = Boolean(permitirGrupos && conocido);
     } else {
       c.numero = null;
       c.enviable = false;
@@ -326,8 +394,7 @@ async function enviar({ cuerpo, home }) {
 async function chatEnviar({ req, res, consulta, home }) {
   const tipoContenido = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
   if (tipoContenido === 'application/octet-stream') {
-    const to = String(consulta.get('to') ?? '').replace(/[^0-9]/g, '');
-    if (to.length < 6 || to.length > 20) throw new Fallo(400, 'trabajo_invalido: to');
+    const { to } = validarDestino(consulta.get('to'), home);
     const tipo = consulta.get('tipo') ?? 'archivo';
     if (tipo !== 'archivo' && tipo !== 'voz') throw new Fallo(400, 'trabajo_invalido: tipo');
     const segundos = consulta.get('segundos');
@@ -365,8 +432,10 @@ async function chatEnviar({ req, res, consulta, home }) {
 }
 
 function chatEnvios({ consulta, home }) {
-  const to = String(consulta.get('to') ?? '').replace(/\D/g, '');
-  if (to.length < 6 || to.length > 20) throw new Fallo(400, 'trabajo_invalido: to');
+  const rawTo = String(consulta.get('to') ?? '').trim();
+  const esGrupo = RE_JID_GRUPO.test(rawTo);
+  const to = esGrupo ? rawTo : rawTo.replace(/\D/g, '');
+  if (!esGrupo && (to.length < 6 || to.length > 20)) throw new Fallo(400, 'trabajo_invalido: to');
   const bandeja = listarBandeja(home, { limite: 200 });
   const estados = [
     ['pendientes', () => 'pendiente'],
@@ -377,7 +446,11 @@ function chatEnvios({ consulta, home }) {
   const lista = [];
   for (const [carpeta, estadoDe] of estados) {
     for (const t of bandeja[carpeta] || []) {
-      if (String(t.to ?? '').replace(/\D/g, '') !== to) continue;
+      const destinoTrabajo = String(t.to ?? '').trim();
+      const coincideDestino = esGrupo
+        ? destinoTrabajo === to
+        : (!RE_JID_GRUPO.test(destinoTrabajo) && destinoTrabajo.replace(/\D/g, '') === to);
+      if (!coincideDestino) continue;
       lista.push({
         id: t.id,
         creado: t.creado,
@@ -497,11 +570,18 @@ const RUTAS = [
   { metodo: 'GET', patron: '/api/estado', manejador: c => leerEstado(c.home) },
   { metodo: 'GET', patron: '/api/qr', manejador: qr },
   { metodo: 'POST', patron: '/api/vincular', panel: true, manejador: vincular },
+  { metodo: 'POST', patron: '/api/conexion/pausar', panel: true, manejador: pausarConexion },
+  { metodo: 'POST', patron: '/api/conexion/reanudar', panel: true, manejador: reanudarConexion },
+  { metodo: 'POST', patron: '/api/desvincular', panel: true, manejador: desvincular },
   { metodo: 'GET', patron: '/api/chats', manejador: chats },
   { metodo: 'GET', patron: '/api/mensajes', manejador: mensajesApi },
   { metodo: 'GET', patron: /^\/api\/media\/([^/]+)$/, manejador: media },
-  { metodo: 'GET', patron: '/api/contactos',
-    manejador: async c => (await modulo('./contactos.mjs')).buscar(c.consulta.get('q') ?? '', c.home) },
+  { metodo: 'GET', patron: '/api/contactos', manejador: contactosConsulta },
+  { metodo: 'GET', patron: '/api/contactos/resumen',
+    manejador: async c => (await modulo('./contactos.mjs')).resumen(c.home) },
+  { metodo: 'GET', patron: '/api/contactos/exportar', panel: true, manejador: contactosExportar },
+  { metodo: 'POST', patron: '/api/contactos', panel: true, manejador: contactosAgregar },
+  { metodo: 'PUT', patron: /^\/api\/contactos\/([^/]+)$/, panel: true, manejador: contactosEditar },
   { metodo: 'POST', patron: '/api/contactos/importar', panel: true,
     manejador: async c => (await modulo('./contactos.mjs')).importar(c.cuerpo, c.home) },
   { metodo: 'POST', patron: '/api/enviar', manejador: enviar },
@@ -544,7 +624,7 @@ async function api(req, res, ctx) {
   if (!rol) throw new Fallo(401, 'token_invalido');
   if (ruta?.panel && rol !== 'panel') throw new Fallo(403, 'requiere_token_panel');
   if (!ruta) throw new Fallo(404, 'no_encontrado');
-  const peticion = { ...ctx, req, res, params: typeof ruta.patron === 'string' ? [] : ruta.patron.exec(ctx.camino).slice(1), cuerpo: {} };
+  const peticion = { ...ctx, rol, req, res, params: typeof ruta.patron === 'string' ? [] : ruta.patron.exec(ctx.camino).slice(1), cuerpo: {} };
   if ((req.method === 'POST' || req.method === 'PUT') && !ruta.cuerpoCrudo) peticion.cuerpo = await leerJson(req);
   const datos = await ruta.manejador(peticion);
   if (datos !== undefined) json(res, 200, datos);

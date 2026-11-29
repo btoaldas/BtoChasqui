@@ -73,11 +73,15 @@ btochasqui contactos buscar "ana torres"
 btochasqui contactos importar contactos.vcf   # Google Contacts → Exportar → vCard; o CSV
 btochasqui contactos importar --macos          # Contactos de macOS (incluye Google/iCloud sincronizados)
 btochasqui contactos importar --whatsapp       # agenda que entrega WhatsApp
+btochasqui contactos agregar "Ana Torres" 0991234567 "nota"
+btochasqui contactos editar 593991234567 --nombre "Ana T."
+btochasqui contactos exportar --formato vcf contactos.vcf   # o csv
 btochasqui enviar "Ana Torres" "Hola Ana…"     # queda PENDIENTE de tu aprobación
 btochasqui enviar 593991234567 "Informe" --adjunto ~/informe.pdf
 btochasqui bandeja
 btochasqui chat                           # chat en la consola: elige un chat
 btochasqui chat "Ana Torres"              # escribe y envía como en WhatsApp (/archivo, /voz, /salir)
+btochasqui desvincular                    # cierra la sesión en WhatsApp (pide confirmación)
 btochasqui aprobar <id>                   # en tu terminal, con confirmación escrita
 btochasqui estadisticas
 btochasqui modelos                        # modelos de transcripción y su estado
@@ -89,6 +93,10 @@ En el panel, la sección **Chats** funciona como WhatsApp: eliges el contacto,
 escribes y mandas texto, imágenes, documentos y notas de voz grabadas con el micrófono.
 Lo que tú escribes en el chat (panel o consola) sale directo, salvo que desactives
 «Envío directo desde el chat» en Ajustes; tu agente de IA no puede usar esa vía.
+Los enlaces del chat se abren con un clic. Enviar a grupos se activa en Ajustes
+(apagado de fábrica); tu agente solo puede proponer mensajes a grupos, siempre con tu
+aprobación. En **Contactos** ves y buscas toda tu libreta, agregas, editas y exportas.
+En **Vincular / Estado** puedes desconectar, desvincular este equipo y volver a escanear.
 
 Los mensajes, la media y la libreta viven en `~/.btochasqui` (cámbialo con
 `BTOCHASQUI_HOME`). Nada sale de tu equipo salvo hacia WhatsApp.
@@ -143,7 +151,7 @@ Quita el arranque automático y la orden `btochasqui`. **No borra tus datos**
 
 ## Estado
 
-- Versión 0.3.0, en desarrollo.
+- Versión 0.4.0, en desarrollo.
 - Probado en macOS (Apple Silicon). Linux (deb) probado en contenedor y motor de
   Windows probado en una VM; los instaladores no van firmados.
 

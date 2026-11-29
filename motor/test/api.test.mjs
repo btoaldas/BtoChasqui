@@ -48,10 +48,11 @@ async function abrir(t, { servicio = null, dirPanel } = {}) {
       headers: { ...(tipo ? bearer(tipo) : {}), ...(cuerpo === undefined ? {} : { 'Content-Type': 'application/json' }), ...cabeceras },
       body: cuerpo === undefined ? undefined : typeof cuerpo === 'string' ? cuerpo : JSON.stringify(cuerpo),
     });
-    const texto = await r.text();
+    const bytes = Buffer.from(await r.arrayBuffer());
+    const texto = bytes.toString('utf8');
     let datos = texto;
     try { datos = JSON.parse(texto); } catch {}
-    return { estado: r.status, cabeceras: r.headers, datos, texto };
+    return { estado: r.status, cabeceras: r.headers, datos, texto, bytes };
   };
   return { home, rutas: d.rutas(home), api, base, pedir, bearer };
 }
@@ -538,4 +539,171 @@ test('API: transcribir responde {texto, motor, saltos} o el error de la transcri
   assert.equal(sinMotor.estado, 502);
   assert.equal(sinMotor.datos.error, 'transcripcion_sin_motor');
   assert.equal(sinMotor.datos.saltos[0].motor, 'whisper');
+});
+
+test('005: API libreta paginada, resumen, agregar, editar, exportar y protección panel (403 agente)', async t => {
+  const { home, pedir } = await abrir(t);
+  d.guardarConfig({ pais: 'EC' }, home);
+
+  // Sin q: paginado (incluso vacío), solo panel; el agente busca, no vuelca la libreta.
+  assert.deepEqual((await pedir('GET', '/api/contactos', { tipo: 'panel' })).datos, { total: 0, desde: 0, contactos: [] });
+  assert.equal((await pedir('GET', '/api/contactos')).estado, 403);
+  assert.equal((await pedir('GET', '/api/contactos?q=&limite=500')).estado, 403);
+  assert.deepEqual((await pedir('GET', '/api/contactos/resumen')).datos, { total: 0, porOrigen: {} });
+
+  // Rutas nuevas del panel con token de agente → 403.
+  for (const [metodo, camino, cuerpo] of [
+    ['POST', '/api/contactos', { nombre: 'Ana Uno', numero: '0991234567' }],
+    ['PUT', '/api/contactos/593991234567', { nombre: 'Ana Dos', nota: '' }],
+    ['GET', '/api/contactos/exportar?formato=vcf', undefined],
+    ['POST', '/api/conexion/pausar', {}],
+    ['POST', '/api/conexion/reanudar', {}],
+    ['POST', '/api/desvincular', {}],
+  ]) {
+    const r = await pedir(metodo, camino, { tipo: 'agente', cuerpo });
+    assert.equal(r.estado, 403, `${metodo} ${camino}`);
+    assert.deepEqual(r.datos, { error: 'requiere_token_panel' });
+  }
+
+  // Agregar y editar con panel.
+  const c1 = await pedir('POST', '/api/contactos', {
+    tipo: 'panel', cuerpo: { nombre: 'Beto Dos', numero: '0992222222', nota: 'oficina' },
+  });
+  assert.equal(c1.estado, 200);
+  assert.equal(c1.datos.numero, '593992222222');
+  assert.equal(c1.datos.origen, 'manual');
+
+  const c2 = await pedir('POST', '/api/contactos', {
+    tipo: 'panel', cuerpo: { nombre: 'Ana Uno', numero: '0991111111', nota: '=FORMULA()' },
+  });
+  assert.equal(c2.estado, 200);
+
+  const listado = await pedir('GET', '/api/contactos?limite=1&desde=0', { tipo: 'panel' });
+  assert.equal(listado.estado, 200);
+  assert.equal(listado.datos.total, 2);
+  assert.equal(listado.datos.desde, 0);
+  assert.deepEqual(listado.datos.contactos.map(x => x.nombre), ['Ana Uno']);
+
+  // Con q mantiene array por compatibilidad.
+  // El agente con q busca como antes; un limite pedido por él no amplía los 20.
+  assert.equal((await pedir('GET', '/api/contactos?q=5939&limite=1000')).datos.length <= 20, true);
+  const busqueda = await pedir('GET', '/api/contactos?q=beto');
+  assert.equal(busqueda.estado, 200);
+  assert.ok(Array.isArray(busqueda.datos));
+  assert.equal(busqueda.datos[0].nombre, 'Beto Dos');
+
+  const res = await pedir('GET', '/api/contactos/resumen');
+  assert.deepEqual(res.datos, { total: 2, porOrigen: { manual: 2 } });
+
+  // Editar existente y 404 inexistente.
+  const edit = await pedir('PUT', '/api/contactos/593992222222', {
+    tipo: 'panel', cuerpo: { nombre: 'Beto Editado', nota: 'actualizado' },
+  });
+  assert.equal(edit.estado, 200);
+  assert.equal(edit.datos.nombre, 'Beto Editado');
+  assert.equal(edit.datos.nota, 'actualizado');
+
+  const falta = await pedir('PUT', '/api/contactos/593990009999', {
+    tipo: 'panel', cuerpo: { nombre: 'Nadie', nota: '' },
+  });
+  assert.equal(falta.estado, 404);
+  assert.match(falta.datos.error, /^contacto_no_existe/);
+
+  // Exportar vCard y CSV.
+  const vcf = await pedir('GET', '/api/contactos/exportar?formato=vcf', { tipo: 'panel' });
+  assert.equal(vcf.estado, 200);
+  assert.equal(vcf.cabeceras.get('content-type'), 'text/vcard; charset=utf-8');
+  assert.equal(vcf.cabeceras.get('content-disposition'), 'attachment; filename="btochasqui-contactos.vcf"');
+  assert.ok(vcf.texto.includes('FN:Beto Editado\r\n'));
+
+  const csv = await pedir('GET', '/api/contactos/exportar?formato=csv', { tipo: 'panel' });
+  assert.equal(csv.estado, 200);
+  assert.equal(csv.cabeceras.get('content-type'), 'text/csv; charset=utf-8');
+  assert.equal(csv.cabeceras.get('content-disposition'), 'attachment; filename="btochasqui-contactos.csv"');
+  // fetch().text() quita el BOM al decodificar: se miran los bytes.
+  assert.deepEqual([...csv.bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
+  assert.ok(csv.texto.includes("'=FORMULA()"));
+
+  const malo = await pedir('GET', '/api/contactos/exportar?formato=xml', { tipo: 'panel' });
+  assert.equal(malo.estado, 400);
+});
+
+test('005: API grupos (apagado 403, desconocido 400, encendido humano directo / agente pendiente, /api/chats enviable)', async t => {
+  const { rutas, pedir } = await abrir(t);
+  const grupo = '120363000000000123@g.us';
+  const desconocido = '120363000000000999@g.us';
+  fs.writeFileSync(rutas.grupos, JSON.stringify({ [grupo]: 'Proyecto' }));
+  fs.writeFileSync(rutas.mensajes, JSON.stringify({
+    _id: 'g1', ts: '2026-11-29T12:00:00.000Z', chat: grupo, from: '593990000001',
+    fromMe: false, type: 'conversation', text: 'hola', chatNombre: 'Proyecto',
+  }) + '\n');
+
+  // Apagado por defecto.
+  assert.equal((await pedir('GET', '/api/chats')).datos[0].enviable, false);
+  assert.equal((await pedir('POST', '/api/enviar', { cuerpo: { to: grupo, text: 'x' } })).estado, 403);
+  assert.equal((await pedir('POST', '/api/chat/enviar', { tipo: 'panel', cuerpo: { to: grupo, text: 'x' } })).estado, 403);
+
+  // Encender grupos + aprobación automática.
+  const cfg = await pedir('PUT', '/api/config', {
+    tipo: 'panel', cuerpo: { grupos: { permitirEnvio: true }, aprobacion: 'automatica' },
+  });
+  assert.equal(cfg.estado, 200);
+  assert.equal(cfg.datos.grupos.permitirEnvio, true);
+  assert.equal((await pedir('GET', '/api/chats')).datos[0].enviable, true);
+
+  // Desconocido → 400.
+  const desc = await pedir('POST', '/api/enviar', { cuerpo: { to: desconocido, text: 'x' } });
+  assert.equal(desc.estado, 400);
+  assert.equal(desc.datos.error, 'grupo_desconocido');
+
+  // Agente → siempre pendiente incluso con aprobación automática.
+  const ag = await pedir('POST', '/api/enviar', { cuerpo: { to: grupo, text: 'agente al grupo' } });
+  assert.equal(ag.estado, 200);
+  assert.equal(ag.datos.estado, 'pendiente');
+  // Un nombre puesto por el agente no puede disfrazar el grupo de persona.
+  const disfraz = await pedir('POST', '/api/enviar', { cuerpo: { to: grupo, nombre: 'Ana Pérez', text: 'parece privado' } });
+  assert.equal(disfraz.datos.estado, 'pendiente');
+  const pendiente = JSON.parse(fs.readFileSync(path.join(rutas.bandeja.pendientes, `${disfraz.datos.id}.json`), 'utf8'));
+  assert.equal(pendiente.nombre, 'Proyecto');
+
+  // Humano (chat/enviar JSON y binario) → directo en cola según envioDirecto.
+  const hum = await pedir('POST', '/api/chat/enviar', { tipo: 'panel', cuerpo: { to: grupo, text: 'humano al grupo' } });
+  assert.equal(hum.estado, 200);
+  assert.equal(hum.datos.estado, 'en_cola');
+
+  const binResp = await pedir('POST', `/api/chat/enviar?to=${encodeURIComponent(grupo)}&tipo=archivo&nombre=doc.txt`, {
+    tipo: 'panel',
+    cabeceras: { 'Content-Type': 'application/octet-stream' },
+    cuerpo: 'contenido',
+  });
+  assert.equal(binResp.estado, 200);
+  assert.equal(binResp.datos.estado, 'en_cola');
+
+  // /api/chat/envios soporta jid de grupo.
+  const envios = await pedir('GET', `/api/chat/envios?to=${encodeURIComponent(grupo)}`, { tipo: 'panel' });
+  assert.equal(envios.estado, 200);
+  assert.equal(envios.datos.length, 4); // 2 del agente (pendientes) + 2 del panel
+});
+
+test('005: API pausar, reanudar y desvincular llaman al servicio y responden 503 sin servicio', async t => {
+  const sin = await abrir(t);
+  for (const camino of ['/api/conexion/pausar', '/api/conexion/reanudar', '/api/desvincular']) {
+    const r = await sin.pedir('POST', camino, { tipo: 'panel', cuerpo: {} });
+    assert.equal(r.estado, 503, camino);
+    assert.deepEqual(r.datos, { error: 'servicio_no_disponible' });
+  }
+
+  const llamadas = [];
+  const con = await abrir(t, {
+    servicio: {
+      vincularDeNuevo: async () => { llamadas.push('vincular'); },
+      pausar: async () => { llamadas.push('pausar'); },
+      reanudar: async () => { llamadas.push('reanudar'); },
+      desvincular: async () => { llamadas.push('desvincular'); },
+    },
+  });
+  assert.equal((await con.pedir('POST', '/api/conexion/pausar', { tipo: 'panel', cuerpo: {} })).estado, 200);
+  assert.equal((await con.pedir('POST', '/api/conexion/reanudar', { tipo: 'panel', cuerpo: {} })).estado, 200);
+  assert.equal((await con.pedir('POST', '/api/desvincular', { tipo: 'panel', cuerpo: {} })).estado, 200);
+  assert.deepEqual(llamadas, ['pausar', 'reanudar', 'desvincular']);
 });

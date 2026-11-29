@@ -172,7 +172,28 @@
           </p>
           <p id="revincular-error" class="texto-error" hidden></p>
           <div class="acciones-fila">
-            <button id="btn-generar-qr" type="button" class="btn btn-primario">Generar nuevo QR</button>
+            <button id="btn-generar-qr" type="button" class="btn btn-primario">Volver a escanear</button>
+          </div>
+        </div>
+
+        <!-- Panel pausado (desconectado temporalmente sin cerrar sesión) -->
+        <div id="bloque-pausado" class="tarjeta bloque-centrado" hidden>
+          <div class="salud-cabecera bloque-pausado-cabecera">
+            <div class="salud-insignia-wrap">
+              <span class="punto-grande punto-grande-neutro" aria-hidden="true"></span>
+              <div>
+                <h2 id="pausado-titulo">Conexión pausada</h2>
+                <p id="pausado-subtitulo" class="texto-secundario">Desconectado temporalmente sin cerrar la sesión.</p>
+              </div>
+            </div>
+            <span class="etiqueta">Pausado</span>
+          </div>
+          <p id="pausado-texto" class="texto-secundario">
+            El servicio no recibe ni envía mensajes mientras esté en pausa. Tu dispositivo sigue vinculado en el teléfono y puedes reconectar sin escanear un QR nuevo. Si el servicio o el equipo se reinician, vuelve a conectarse solo. Para desvincular este equipo, conéctalo primero.
+          </p>
+          <p id="pausado-cuenta" class="texto-tenue" hidden></p>
+          <div class="acciones-fila">
+            <button id="btn-conectar" type="button" class="btn btn-primario">Conectar</button>
           </div>
         </div>
 
@@ -217,6 +238,16 @@
                 <dd id="estado-meta">—</dd>
               </div>
             </dl>
+
+            <div class="conexion-acciones">
+              <p class="texto-tenue">
+                Desconectar pausa el servicio sin cerrar la sesión. Desvincular cierra la sesión en WhatsApp y requiere escanear un QR nuevo para volver a usarlo.
+              </p>
+              <div class="acciones-fila">
+                <button id="btn-desconectar" type="button" class="btn btn-secundario">Desconectar</button>
+                <button id="btn-desvincular" type="button" class="btn btn-peligro">Desvincular este equipo</button>
+              </div>
+            </div>
           </div>
 
           <div class="tarjeta accesos-rapidos">
@@ -335,6 +366,7 @@
 
               <div id="chat-solo-lectura" class="chat-solo-lectura" role="status" hidden>
                 <span id="chat-solo-lectura-texto">Solo lectura.</span>
+                <button id="btn-ir-ajustes-grupos" type="button" class="btn-enlace" hidden>Actívalo en Ajustes</button>
               </div>
 
               <div id="compositor-chat" class="compositor-chat" hidden>
@@ -420,7 +452,21 @@
         <header class="vista-cabecera">
           <div>
             <h1 id="titulo-contactos">Contactos</h1>
-            <p class="vista-descripcion">Libreta local unificada para que tu agente identifique a tus contactos por nombre.</p>
+            <p id="total-contactos" class="vista-descripcion contactos-total-encabezado">Libreta local unificada para que tu agente identifique a tus contactos por nombre.</p>
+            <p id="desglose-origenes-contactos" class="contactos-desglose texto-tenue" hidden></p>
+          </div>
+          <div class="acciones-fila contactos-cabecera-acciones">
+            <button id="btn-agregar-contacto" type="button" class="btn btn-primario">Agregar contacto</button>
+            <details id="menu-exportar-contactos" class="menu-desplegable">
+              <summary id="btn-exportar-contactos" class="btn btn-secundario">
+                <span>Exportar</span>
+                <span class="menu-caret" aria-hidden="true">▾</span>
+              </summary>
+              <div class="menu-desplegable-lista" role="menu" aria-label="Formato de exportación">
+                <button id="btn-exportar-vcf" type="button" class="menu-desplegable-item" role="menuitem">vCard (.vcf)</button>
+                <button id="btn-exportar-csv" type="button" class="menu-desplegable-item" role="menuitem">CSV (.csv)</button>
+              </div>
+            </details>
           </div>
         </header>
 
@@ -473,19 +519,24 @@
           </form>
 
           <div class="tabla-wrap">
-            <table class="tabla" aria-label="Contactos encontrados">
+            <table class="tabla" aria-label="Contactos de la libreta">
               <thead>
                 <tr>
                   <th scope="col">Nombre</th>
                   <th scope="col">Número</th>
                   <th scope="col">Nota</th>
                   <th scope="col">Origen</th>
+                  <th scope="col" class="col-acciones">Acciones</th>
                 </tr>
               </thead>
               <tbody id="tabla-contactos-cuerpo"></tbody>
             </table>
           </div>
-          <p id="contactos-vacio" class="estado-vacio-linea" hidden>No se encontraron contactos con ese criterio.</p>
+          <p id="contactos-vacio" class="estado-vacio-linea" hidden>No hay contactos en la libreta todavía.</p>
+          <div id="contactos-paginacion" class="contactos-paginacion" hidden>
+            <span id="contactos-paginacion-info" class="texto-tenue"></span>
+            <button id="btn-cargar-mas-contactos" type="button" class="btn btn-secundario">Cargar más</button>
+          </div>
         </section>
       </section>
 
@@ -554,6 +605,20 @@
               <p class="campo-ayuda">Guarda imágenes, audios, videos y documentos recibidos en la carpeta local de BtoChasqui.</p>
             </div>
           </div>
+
+          <fieldset id="cfg-grupos" class="grupo-campo grupos-config">
+            <legend>Grupos</legend>
+            <div class="campo-check">
+              <input id="cfg-grupos-permitir-envio" name="gruposPermitirEnvio" type="checkbox">
+              <div>
+                <label for="cfg-grupos-permitir-envio">Permitir enviar a grupos</label>
+                <p class="campo-ayuda">Apagado de fábrica. Actívalo si quieres escribir en grupos conocidos desde Chats o permitir propuestas hacia grupos.</p>
+              </div>
+            </div>
+            <div id="aviso-grupos-envio" class="aviso aviso-alerta" role="note">
+              Lo que escribas en un grupo lo verán todos sus miembros. Tu agente de IA solo podrá proponer mensajes a grupos, siempre con tu aprobación.
+            </div>
+          </fieldset>
 
           <fieldset id="cfg-transcripcion" class="grupo-campo transcripcion-config">
             <legend>Transcripción de audios (opcional)</legend>
@@ -763,6 +828,54 @@
       <div id="aviso-nuevo-chat" class="aviso" hidden></div>
       <div id="lista-nuevo-chat" class="lista-nuevo-chat" role="list" aria-label="Contactos disponibles"></div>
     </div>
+  </dialog>
+
+  <!-- Modal agregar / editar contacto -->
+  <dialog id="dialogo-contacto" class="dialogo" aria-labelledby="dialogo-contacto-titulo">
+    <form id="form-contacto" class="dialogo-cuerpo">
+      <h2 id="dialogo-contacto-titulo">Agregar contacto</h2>
+      <div id="aviso-dialogo-contacto" class="aviso" role="alert" hidden></div>
+      <div class="campo-bloque">
+        <label for="input-contacto-nombre">Nombre</label>
+        <input id="input-contacto-nombre" name="nombre" type="text" class="campo" required autocomplete="off" placeholder="Ej.: Ana Pérez">
+      </div>
+      <div class="campo-bloque">
+        <label for="input-contacto-numero">Número (con código de país)</label>
+        <input id="input-contacto-numero" name="numero" type="tel" class="campo campo-mono" required autocomplete="off" placeholder="Ej.: +593991234567">
+        <p id="ayuda-contacto-numero" class="campo-ayuda">Incluye el código de país, por ejemplo +593991234567.</p>
+      </div>
+      <div class="campo-bloque">
+        <label for="input-contacto-nota">Nota (opcional)</label>
+        <input id="input-contacto-nota" name="nota" type="text" class="campo" autocomplete="off" placeholder="Empresa, referencia o contexto…">
+      </div>
+      <div class="dialogo-acciones">
+        <button id="btn-cancelar-contacto" type="button" class="btn btn-secundario">Cancelar</button>
+        <button id="btn-guardar-contacto" type="submit" class="btn btn-primario">Guardar contacto</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal confirmación para desvincular este equipo -->
+  <dialog id="dialogo-desvincular" class="dialogo" aria-labelledby="dialogo-desvincular-titulo">
+    <form id="form-desvincular" class="dialogo-cuerpo">
+      <h2 id="dialogo-desvincular-titulo">Desvincular este equipo</h2>
+      <div class="aviso aviso-alerta">
+        <ul class="lista-pasos lista-desvincular">
+          <li>El teléfono dejará de mostrar este dispositivo en «Dispositivos vinculados».</li>
+          <li>Para volver a usarlo habrá que escanear un código QR nuevo.</li>
+          <li>Los mensajes y contactos guardados en esta computadora se conservan.</li>
+        </ul>
+      </div>
+      <div id="aviso-dialogo-desvincular" class="aviso" role="alert" hidden></div>
+      <div class="campo-bloque">
+        <label for="input-confirmar-desvincular">Escribe <code>DESVINCULAR</code> para confirmar</label>
+        <input id="input-confirmar-desvincular" type="text" class="campo campo-mono" autocomplete="off" spellcheck="false" placeholder="DESVINCULAR">
+      </div>
+      <div class="dialogo-acciones">
+        <button id="btn-cancelar-desvincular" type="button" class="btn btn-secundario">Cancelar</button>
+        <button id="btn-confirmar-desvincular" type="submit" class="btn btn-peligro" disabled>Desvincular este equipo</button>
+      </div>
+    </form>
   </dialog>
 
   <!-- Toast de notificaciones -->

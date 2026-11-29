@@ -164,6 +164,7 @@ export async function iniciarServicio({
   let estado = '';
   let conectado = false;
   let detenido = false;
+  let pausado = false;
   let intentos = 0; // cierres seguidos: la espera de reconexión crece con ellos
   let latido = null;
   let temporizadorReconexion = null;
@@ -194,7 +195,7 @@ export async function iniciarServicio({
   };
 
   async function conectar() {
-    if (detenido) return;
+    if (detenido || pausado) return;
     clearTimeout(temporizadorReconexion);
     poner({ estado: 'conectando' });
     let s;
@@ -203,7 +204,7 @@ export async function iniciarServicio({
       anotarRegistro({ evento: 'error_abriendo_socket', error: String(e?.message || e) }, h);
       return reconectar('error_abriendo_socket');
     }
-    if (detenido) { try { s.end(); } catch {} return; }
+    if (detenido || pausado) { try { s.end(); } catch {} return; }
     sock = s;
     s.ev.on('connection.update', seguro(u => alActualizarConexion(s, u)));
     s.ev.on('messages.upsert', seguro(({ messages, type }) => alMensajes(s, messages, type)));
@@ -215,6 +216,7 @@ export async function iniciarServicio({
   const reabrir = () => conectar().catch(falloInterno);
 
   function reconectar(codigo, estadoReconexion = 'reconectando') {
+    if (detenido || pausado) return;
     const espera = Math.min(T.esperaBaseMs * 2 ** intentos, T.esperaMaximaMs);
     intentos += 1;
     anotarRegistro({ evento: 'reconexion', codigo, esperaMs: espera }, h);
@@ -278,10 +280,12 @@ export async function iniciarServicio({
     const sello = `${f.slice(0, 10).replace(/-/g, '')}-${f.slice(11, 19).replace(/:/g, '')}`;
     let destino = path.join(h, `sesion.cerrada-${sello}`);
     for (let n = 2; fs.existsSync(destino); n++) destino = path.join(h, `sesion.cerrada-${sello}-${n}`);
-    try { fs.renameSync(r.sesion, destino); }
-    catch (e) { anotarRegistro({ evento: 'error_apartar_sesion', error: String(e?.message || e) }, h); }
+    if (fs.existsSync(r.sesion)) {
+      try { fs.renameSync(r.sesion, destino); }
+      catch (e) { anotarRegistro({ evento: 'error_apartar_sesion', error: String(e?.message || e) }, h); }
+    }
     anotarRegistro({ evento: 'sesion_cerrada', apartada_en: destino }, h);
-    poner({ estado: 'sesion_cerrada', cuenta: null, ultimoError: 'sesion_cerrada' });
+    poner({ estado: 'sesion_cerrada', cuenta: null, conectadoDesde: null, ultimoError: 'sesion_cerrada' });
     if (hastaVincular) terminarVinculado(new Error('sesion_cerrada'));
   }
 
@@ -415,8 +419,12 @@ export async function iniciarServicio({
       const crudo = JSON.parse(fs.readFileSync(path.join(r.bandeja.salida, archivo), 'utf8'));
       // Se vuelve a validar al enviar: el archivo pudo cambiar desde que se creó el trabajo.
       const t = validarTrabajo(crudo, h, { idTrabajo: id });
-      jid = t.to.length > 13 ? `${t.to}@lid` : `${t.to}@s.whatsapp.net`;
-      if (jid.endsWith('@s.whatsapp.net')) jid = await jidCanonico(s, t.to, jid);
+      if (t.to.endsWith('@g.us')) {
+        jid = t.to;
+      } else {
+        jid = t.to.length > 13 ? `${t.to}@lid` : `${t.to}@s.whatsapp.net`;
+        if (jid.endsWith('@s.whatsapp.net')) jid = await jidCanonico(s, t.to, jid);
+      }
       const listo = t.audio ? await contenidoAudio(t) : contenidoAdjunto(t, crudo);
       temporal = listo.temporal;
       const res = await s.sendMessage(jid, listo.content);
@@ -503,7 +511,55 @@ export async function iniciarServicio({
   // Sin sesión no hay credenciales: la conexión nueva trae un QR.
   function vincularDeNuevo() {
     if (estado !== 'sesion_cerrada' && estado !== 'qr_vencido') throw new Error('ya_vinculado');
+    pausado = false;
     return reabrir();
+  }
+
+  async function pausar() {
+    if (detenido) return;
+    pausado = true;
+    clearTimeout(temporizadorReconexion);
+    clearInterval(temporizadorBandeja);
+    temporizadorBandeja = null;
+    clearTimeout(temporizadorFin);
+    const s = sock;
+    sock = null;
+    conectado = false;
+    fs.rmSync(r.qr, { force: true });
+    try { await Promise.resolve(s?.end()); } catch {}
+    anotarRegistro({ evento: 'pausado' }, h);
+    poner({ estado: 'pausado', conectadoDesde: null });
+  }
+
+  async function reanudar() {
+    if (detenido || !pausado) return;
+    pausado = false;
+    intentos = 0;
+    anotarRegistro({ evento: 'reanudado' }, h);
+    await reabrir();
+  }
+
+  // Solo se desvincula con WhatsApp avisado: sin conexión o si logout() falla, el
+  // teléfono seguiría mostrando el equipo, así que no se aparta nada.
+  async function desvincular() {
+    if (detenido) return;
+    if (!sock || !conectado || typeof sock.logout !== 'function') throw new Error('desvincular_requiere_conexion');
+    try { await sock.logout(); }
+    catch (e) {
+      anotarRegistro({ evento: 'error_logout', error: String(e?.message || e) }, h);
+      throw new Error('desvincular_fallido');
+    }
+    pausado = false;
+    clearTimeout(temporizadorReconexion);
+    clearInterval(temporizadorBandeja);
+    temporizadorBandeja = null;
+    clearTimeout(temporizadorFin);
+    const s = sock;
+    sock = null;
+    conectado = false;
+    fs.rmSync(r.qr, { force: true });
+    try { s?.end?.(); } catch {}
+    cerrarSesion();
   }
 
   function alSenal() { detener().finally(() => process.exit(0)); }
@@ -519,7 +575,7 @@ export async function iniciarServicio({
     if (conApi) {
       try {
         const { iniciarApi } = await import('./api.mjs');
-        await iniciarApi({ home: h, servicio: { vincularDeNuevo } });
+        await iniciarApi({ home: h, servicio: { vincularDeNuevo, pausar, reanudar, desvincular } });
       } catch (e) {
         const error = String(e?.message || e);
         anotarRegistro({ evento: 'sin_api', error }, h);
@@ -529,7 +585,7 @@ export async function iniciarServicio({
     process.on('SIGTERM', alSenal);
     process.on('SIGINT', alSenal);
     await reabrir();
-    if (!hastaVincular) return { detener, vincularDeNuevo };
+    if (!hastaVincular) return { detener, vincularDeNuevo, pausar, reanudar, desvincular };
     return await new Promise((resolver, rechazar) => { finVinculado = { resolver, rechazar }; });
   } catch (e) {
     await detener();

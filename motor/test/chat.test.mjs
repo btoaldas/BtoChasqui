@@ -550,3 +550,33 @@ test('CA-06: versión igual a package.json y ayuda incluye chat', async () => {
   const { stdout: ayuda } = await ejecutar(process.execPath, [bin, '--help'], { cwd: motor });
   assert.match(ayuda, /\bchat\b/);
 });
+
+test('005: btochasqui chat a un grupo respeta config.grupos.permitirEnvio', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-cli-chat-grupo-'));
+  const r = d.prepararHome(home);
+  const grupo = '120363000000000777@g.us';
+  fs.writeFileSync(r.grupos, JSON.stringify({ [grupo]: 'Equipo CLI' }));
+  fs.writeFileSync(r.mensajes, JSON.stringify({
+    _id: 'g1', ts: '2026-11-29T11:00:00.000Z', chat: grupo, from: NUM,
+    pushName: 'Ana', fromMe: false, type: 'conversation', text: 'hola grupo', chatNombre: 'Equipo CLI',
+  }) + '\n');
+
+  // Apagado: solo lectura.
+  const ttyOff = crearTtySimulada();
+  ttyOff.stdin.end('intento\n/salir\n');
+  const codOff = await main(['chat', grupo], { home, stdin: ttyOff.stdin, stdout: ttyOff.stdout, stderr: ttyOff.stderr, sondeoMs: 50 });
+  assert.equal(codOff, 0);
+  assert.match(ttyOff.salida(), /solo lectura/i);
+  assert.equal(d.listarBandeja(home).salida.length, 0);
+
+  // Encendido: envía directo al grupo (envioDirecto=true).
+  d.guardarConfig({ grupos: { permitirEnvio: true } }, home);
+  const ttyOn = crearTtySimulada();
+  ttyOn.stdin.end('saludo al grupo\n/salir\n');
+  const codOn = await main(['chat', grupo], { home, stdin: ttyOn.stdin, stdout: ttyOn.stdout, stderr: ttyOn.stderr, sondeoMs: 50 });
+  assert.equal(codOn, 0);
+  const salida = d.listarBandeja(home).salida;
+  assert.equal(salida.length, 1);
+  assert.equal(salida[0].to, grupo);
+  assert.equal(salida[0].text, 'saludo al grupo');
+});

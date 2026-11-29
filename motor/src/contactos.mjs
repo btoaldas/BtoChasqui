@@ -192,7 +192,7 @@ function normalizarFilasParaEscribir(filas, home) {
   return mapa;
 }
 
-function comprobarSinPerdidas(anterior, siguientes) {
+function comprobarSinPerdidas(anterior, siguientes, { editarNumero } = {}) {
   if (anterior.malformadas.length || anterior.duplicados.length) {
     throw errorConCodigo('perdida_contactos', 'perdida_contactos: la libreta existente contiene filas que no se pueden conservar', {
       filas: anterior.malformadas,
@@ -207,6 +207,7 @@ function comprobarSinPerdidas(anterior, siguientes) {
       perdidas.push(vieja.numero);
       continue;
     }
+    if (vieja.numero === editarNumero) continue;
     const nuevosSegmentos = new Set(segmentosNota(nueva.nota));
     for (const segmento of segmentosNota(vieja.nota)) {
       if (!nuevosSegmentos.has(segmento)) segmentosPerdidos.push({ numero: vieja.numero, segmento });
@@ -244,11 +245,11 @@ function proximoRespaldo(directorio) {
 }
 
 /** Escribe una libreta completa con respaldo, guarda anti-perdida y reemplazo atomico. */
-export function escribirLibreta(filas, home) {
+export function escribirLibreta(filas, home, opciones = {}) {
   const r = rutas(home);
   const anterior = analizarLibreta(home);
   const mapa = normalizarFilasParaEscribir(filas, home);
-  comprobarSinPerdidas(anterior, mapa);
+  comprobarSinPerdidas(anterior, mapa, opciones);
   const ordenadas = ordenarFilas(mapa.values());
   const contenido = ordenadas.map(f => `${f.nombre}\t${f.numero}\t${f.nota}\t${f.origen}`).join('\n') + (ordenadas.length ? '\n' : '');
 
@@ -768,6 +769,86 @@ export function agregar(nombre, numero, nota = '', home) {
   const vieja = antes.find(fila => fila.numero === numeroNormalizado);
   if (!vieja || firmaFila(vieja) !== firmaFila(final)) escribirLibreta([...mapa.values()], home);
   return { ...final };
+}
+
+export function listar(home, { limite = 100, desde = 0 } = {}) {
+  const nLim = Number(limite);
+  const max = Number.isFinite(nLim) && nLim > 0 ? Math.min(500, Math.trunc(nLim)) : 100;
+  const nDesde = Number(desde);
+  const inicio = Number.isFinite(nDesde) && nDesde > 0 ? Math.trunc(nDesde) : 0;
+  const filas = ordenarFilas(leerLibreta(home));
+  return {
+    total: filas.length,
+    desde: inicio,
+    contactos: filas.slice(inicio, inicio + max).map(fila => ({ ...fila })),
+  };
+}
+
+export function resumen(home) {
+  const filas = leerLibreta(home);
+  const porOrigen = {};
+  for (const fila of filas) {
+    const origen = fila.origen || 'manual';
+    porOrigen[origen] = (porOrigen[origen] || 0) + 1;
+  }
+  return { total: filas.length, porOrigen };
+}
+
+export function editar(numero, { nombre, nota } = {}, home) {
+  const clave = normalizarEnHome(numero, home) || String(numero ?? '').replace(/\D/g, '');
+  const antes = leerLibreta(home);
+  const mapa = new Map(antes.map(fila => [fila.numero, fila]));
+  const vieja = mapa.get(clave);
+  if (!vieja) throw errorConCodigo('contacto_no_existe');
+  const nombreLimpio = limpiarNombre(nombre);
+  if (!nombreUtil(nombreLimpio)) throw errorConCodigo('nombre_contacto_invalido');
+  const notaLimpia = nota === undefined ? vieja.nota : limpiarNota(nota);
+  const actualizada = { nombre: nombreLimpio, numero: vieja.numero, nota: notaLimpia, origen: 'manual' };
+  mapa.set(vieja.numero, actualizada);
+  if (firmaFila(vieja) !== firmaFila(actualizada)) {
+    escribirLibreta([...mapa.values()], home, { editarNumero: vieja.numero });
+  }
+  return { ...actualizada };
+}
+
+function escaparVcard(valor) {
+  return String(valor ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/\r\n|\r|\n/g, '\\n')
+    .replace(/,/g, '\\,')
+    .replace(/;/g, '\\;');
+}
+
+function escaparCsv(valor) {
+  let texto = String(valor ?? '');
+  if (/^[=+\-@\t\r]/.test(texto)) texto = `'${texto}`;
+  if (/[",\r\n]/.test(texto)) texto = `"${texto.replace(/"/g, '""')}"`;
+  return texto;
+}
+
+export function exportar(home, formato) {
+  const fmt = String(formato ?? '').toLowerCase();
+  if (fmt !== 'vcf' && fmt !== 'csv') throw errorConCodigo('formato_contactos_no_admitido');
+  const filas = ordenarFilas(leerLibreta(home));
+  if (fmt === 'vcf') {
+    if (!filas.length) return '';
+    return filas.map(fila => {
+      const lineas = [
+        'BEGIN:VCARD',
+        'VERSION:3.0',
+        `FN:${escaparVcard(fila.nombre)}`,
+        `TEL;TYPE=CELL:+${fila.numero}`,
+      ];
+      if (fila.nota) lineas.push(`NOTE:${escaparVcard(fila.nota)}`);
+      lineas.push('END:VCARD');
+      return lineas.join('\r\n');
+    }).join('\r\n') + '\r\n';
+  }
+  const lineas = [
+    'nombre,numero,nota,origen',
+    ...filas.map(fila => [fila.nombre, fila.numero, fila.nota, fila.origen].map(escaparCsv).join(',')),
+  ];
+  return `\uFEFF${lineas.join('\r\n')}\r\n`;
 }
 
 export function buscar(texto, home, { limite = 20 } = {}) {

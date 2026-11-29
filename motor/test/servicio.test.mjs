@@ -848,3 +848,117 @@ test('consola protegida: los objetos de libsignal (claves) no llegan al registro
   assert.match(salida, /Closing session:/);
   assert.equal(/privKey|ephemeralKeyPair|58 b0/.test(salida), false, salida);
 });
+
+test('005: bandeja envía a grupo @g.us tal cual, sin consultar onWhatsApp', async () => {
+  const home = tmp(); const r = d.prepararHome(home);
+  const grupo = '120363000000000555@g.us';
+  fs.writeFileSync(r.grupos, JSON.stringify({ [grupo]: 'Equipo' }));
+  d.guardarConfig({ grupos: { permitirEnvio: true } }, home);
+  const f = fabrica();
+  const s = await iniciar(home, f);
+  try {
+    const id = aprobado(home, { to: grupo, text: 'hola equipo' });
+    abrir(f.sockets[0]);
+    await esperar(() => fs.existsSync(path.join(r.bandeja.enviados, `${id}.resultado.json`)), 4000, 'el envío al grupo');
+    assert.deepEqual(f.sockets[0].enviados.map(e => [e.jid, e.content]), [[grupo, { text: 'hola equipo' }]]);
+    assert.deepEqual(f.sockets[0].consultas, [], 'no llama onWhatsApp para grupos');
+    const res = resultado(home, id);
+    assert.equal(res.success, true);
+    assert.equal(res.to, grupo);
+  } finally { await s.detener(); }
+});
+
+test('005: pausar cierra el socket sin logout ni reconexión; reanudar vuelve a conectar', async () => {
+  const home = tmp(); const r = d.prepararHome(home);
+  fs.mkdirSync(r.sesion, { recursive: true });
+  fs.writeFileSync(path.join(r.sesion, 'creds.json'), '{"v":1}');
+  const sockets = [];
+  const crearSocket = async () => {
+    const s = falsoSocket();
+    s.logouts = 0;
+    s.logout = async () => { s.logouts++; };
+    sockets.push(s);
+    return s;
+  };
+  const s = await iniciar(home, { crearSocket });
+  try {
+    abrir(sockets[0]);
+    assert.equal(d.leerEstado(home).estado, 'conectado');
+    await s.pausar();
+    assert.equal(sockets[0].cerrado, true, 'cierra el socket');
+    assert.equal(sockets[0].logouts, 0, 'no llama logout');
+    assert.equal(d.leerEstado(home).estado, 'pausado');
+    assert.equal(fs.existsSync(r.sesion), true, 'conserva la sesión');
+    // Un evento close tardío del socket viejo no debe reconectar.
+    cerrar(sockets[0], 500);
+    await dormir(200);
+    assert.equal(sockets.length, 1, 'no reconecta mientras está pausado');
+
+    await s.reanudar();
+    assert.equal(sockets.length, 2, 'reanudar abre un socket nuevo');
+    assert.equal(d.leerEstado(home).estado, 'conectando');
+    abrir(sockets[1]);
+    assert.equal(d.leerEstado(home).estado, 'conectado');
+  } finally { await s.detener(); }
+});
+
+test('005: desvincular llama logout y aparta la sesión', async () => {
+  for (const fallaLogout of [false]) {
+    const home = tmp(); const r = d.prepararHome(home);
+    fs.mkdirSync(r.sesion, { recursive: true });
+    fs.writeFileSync(path.join(r.sesion, 'creds.json'), '{"secreto":"inventado"}');
+    const sockets = [];
+    const crearSocket = async () => {
+      const s = falsoSocket();
+      s.logouts = 0;
+      s.logout = async () => {
+        s.logouts++;
+        if (fallaLogout) throw new Error('sin red en logout');
+      };
+      sockets.push(s);
+      return s;
+    };
+    const s = await iniciar(home, { crearSocket });
+    try {
+      abrir(sockets[0]);
+      await s.desvincular();
+      assert.equal(sockets[0].logouts, 1, 'llama logout');
+      assert.equal(d.leerEstado(home).estado, 'sesion_cerrada');
+      assert.equal(d.leerEstado(home).cuenta, null);
+      assert.equal(fs.existsSync(r.sesion), false, 'sesion/ fue apartada');
+      const apartadas = fs.readdirSync(home).filter(n => n.startsWith('sesion.cerrada-'));
+      assert.equal(apartadas.length, 1);
+      assert.equal(fs.readFileSync(path.join(home, apartadas[0], 'creds.json'), 'utf8'), '{"secreto":"inventado"}');
+      await dormir(200);
+      assert.equal(sockets.length, 1, 'no reconecta tras desvincular');
+      // vincularDeNuevo sigue funcionando tras desvincular.
+      await s.vincularDeNuevo();
+      assert.equal(sockets.length, 2);
+    } finally { await s.detener(); }
+  }
+});
+
+test('005: desvincular sin conexión o con logout fallido no aparta la sesión (el teléfono seguiría vinculado)', async () => {
+  for (const caso of ['pausado', 'logout_falla']) {
+    const home = tmp(); const r = d.prepararHome(home);
+    fs.mkdirSync(r.sesion, { recursive: true });
+    fs.writeFileSync(path.join(r.sesion, 'creds.json'), '{"v":1}');
+    const sockets = [];
+    const crearSocket = async () => {
+      const s = falsoSocket();
+      s.logouts = 0;
+      s.logout = async () => { s.logouts++; if (caso === 'logout_falla') throw new Error('sin red'); };
+      sockets.push(s);
+      return s;
+    };
+    const s = await iniciar(home, { crearSocket });
+    try {
+      abrir(sockets[0]);
+      if (caso === 'pausado') await s.pausar();
+      await assert.rejects(s.desvincular(), caso === 'pausado' ? /desvincular_requiere_conexion/ : /desvincular_fallido/);
+      assert.equal(fs.existsSync(r.sesion), true, `${caso}: conserva sesion/`);
+      assert.equal(fs.readdirSync(home).filter(n => n.startsWith('sesion.cerrada-')).length, 0);
+      assert.equal(d.leerEstado(home).estado, caso === 'pausado' ? 'pausado' : 'conectado');
+    } finally { await s.detener(); }
+  }
+});
