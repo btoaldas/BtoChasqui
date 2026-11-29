@@ -1,0 +1,541 @@
+import { test, before } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as d from '../src/datos.mjs';
+import { iniciarApi } from '../src/api.mjs';
+import { transcribir } from '../src/transcribir.mjs';
+
+const DIR_PANEL = fileURLToPath(new URL('../panel/', import.meta.url));
+const DIR_MODULOS = fileURLToPath(new URL('../src/', import.meta.url));
+const NUM = '593991234567';
+const MAX_CUERPO = 1024 * 1024;
+const CSP = "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; " +
+  "style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'";
+
+// Ninguna prueba toca una instalación real: la carpeta por defecto también es temporal.
+before(() => { process.env.BTOCHASQUI_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-api-env-')); });
+
+function puertoLibre() {
+  return new Promise((ok, falla) => {
+    const s = net.createServer();
+    s.once('error', falla);
+    s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => ok(port)); });
+  });
+}
+
+// Una API por prueba, sobre su propia carpeta de datos y un puerto alto libre.
+async function abrir(t, { servicio = null, dirPanel } = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-api-'));
+  d.prepararHome(home);
+  let api;
+  for (let intento = 0; !api; intento++) {
+    d.guardarConfig({ puerto: await puertoLibre() }, home);
+    try { api = await iniciarApi({ home, servicio, dirPanel }); }
+    catch (e) { if (e.code !== 'EADDRINUSE' || intento >= 3) throw e; }
+  }
+  t.after(() => api.cerrar());
+  const base = `http://127.0.0.1:${api.puerto}`;
+  const bearer = tipo => ({ Authorization: `Bearer ${d.leerToken(tipo, home)}` });
+  // Petición JSON (sin token si `tipo` es null). Devuelve estado, cabeceras y cuerpo.
+  const pedir = async (metodo, camino, { tipo = 'agente', cuerpo, cabeceras = {} } = {}) => {
+    const r = await fetch(base + camino, {
+      method: metodo,
+      headers: { ...(tipo ? bearer(tipo) : {}), ...(cuerpo === undefined ? {} : { 'Content-Type': 'application/json' }), ...cabeceras },
+      body: cuerpo === undefined ? undefined : typeof cuerpo === 'string' ? cuerpo : JSON.stringify(cuerpo),
+    });
+    const texto = await r.text();
+    let datos = texto;
+    try { datos = JSON.parse(texto); } catch {}
+    return { estado: r.status, cabeceras: r.headers, datos, texto };
+  };
+  return { home, rutas: d.rutas(home), api, base, pedir, bearer };
+}
+
+// Petición cruda: envía la ruta tal cual (fetch reescribe `%2e%2e` y `../`) y
+// admite un Host propio.
+function crudo(base, { metodo = 'GET', camino, cabeceras = {}, cuerpo, sinHost = false } = {}) {
+  const { hostname, port } = new URL(base);
+  return new Promise((ok, falla) => {
+    const opciones = { hostname, port, method: metodo, path: camino, headers: cabeceras };
+    if (sinHost) opciones.setHost = false;
+    const peticion = http.request(opciones, resp => {
+      let texto = '';
+      resp.setEncoding('utf8');
+      resp.on('data', trozo => { texto += trozo; });
+      resp.on('end', () => ok({ estado: resp.statusCode, texto }));
+    });
+    peticion.on('error', falla);
+    peticion.end(cuerpo);
+  });
+}
+
+// Comando de prueba inofensivo: node imprime la ruta que recibe como argumento.
+const plantillaNode = script => `"${process.execPath}" -e "${script}" -- {archivo}`;
+
+test('API: sin token o con token malo responde 401, y el token se relee en cada petición', async t => {
+  const { rutas, pedir } = await abrir(t);
+  for (const autorizacion of [undefined, 'Bearer abc', `Bearer ${'0'.repeat(64)}`, `Basic ${d.leerToken('agente', rutas.home)}`]) {
+    const r = await pedir('GET', '/api/estado', { tipo: null, cabeceras: autorizacion ? { Authorization: autorizacion } : {} });
+    assert.equal(r.estado, 401, String(autorizacion));
+    assert.deepEqual(r.datos, { error: 'token_invalido' });
+    assert.equal(r.cabeceras.get('www-authenticate'), 'Bearer');
+  }
+  assert.equal((await pedir('GET', '/api/estado')).estado, 200);
+  // Una ruta que no existe tampoco se revela sin token.
+  assert.equal((await pedir('GET', '/api/no-existe', { tipo: null })).estado, 401);
+  // Rota el token del agente: el anterior deja de servir sin reiniciar nada.
+  const viejo = d.leerToken('agente', rutas.home);
+  fs.writeFileSync(rutas.credenciales.agente, 'f'.repeat(64));
+  assert.equal((await pedir('GET', '/api/estado', { tipo: null, cabeceras: { Authorization: `Bearer ${viejo}` } })).estado, 401);
+  assert.equal((await pedir('GET', '/api/estado')).estado, 200);
+});
+
+test('API: las rutas de panel exigen el token del panel; con el de agente, 403', async t => {
+  const { pedir } = await abrir(t);
+  for (const [metodo, camino, cuerpo] of [
+    ['POST', '/api/vincular', {}],
+    ['POST', '/api/contactos/importar', { formato: 'whatsapp' }],
+    ['POST', '/api/bandeja/20261128-120000-abcdef/aprobar', {}],
+    ['POST', '/api/bandeja/20261128-120000-abcdef/rechazar', {}],
+    ['PUT', '/api/config', { pais: 'EC' }],
+  ]) {
+    const r = await pedir(metodo, camino, { tipo: 'agente', cuerpo });
+    assert.equal(r.estado, 403, `${metodo} ${camino}`);
+    assert.deepEqual(r.datos, { error: 'requiere_token_panel' });
+  }
+  // Sin token, una ruta de panel responde 401 (no revela que existe).
+  assert.equal((await pedir('PUT', '/api/config', { tipo: null, cuerpo: {} })).estado, 401);
+  // El resto de rutas admite los dos tokens.
+  assert.equal((await pedir('GET', '/api/estado', { tipo: 'agente' })).estado, 200);
+  assert.equal((await pedir('GET', '/api/estado', { tipo: 'panel' })).estado, 200);
+  assert.equal((await pedir('GET', '/api/config', { tipo: 'agente' })).estado, 403, 'la config (con el comando de transcripción) es solo del panel');
+  assert.equal((await pedir('GET', '/api/config', { tipo: 'panel' })).estado, 200);
+  const cambiada = await pedir('PUT', '/api/config', { tipo: 'panel', cuerpo: { pais: 'EC' } });
+  assert.equal(cambiada.estado, 200);
+  assert.equal(cambiada.datos.pais, 'EC');
+  assert.equal((await pedir('POST', '/api/enviar', { tipo: 'panel', cuerpo: { to: NUM, text: 'hola' } })).datos.estado, 'pendiente');
+});
+
+test('API: Host ajeno a 127.0.0.1 o localhost con el puerto propio responde 421', async t => {
+  const { base, api, bearer } = await abrir(t);
+  const { puerto } = api;
+  // Con `host === null` la petición viaja sin cabecera Host.
+  const pedir = (camino, host) => (host === null
+    ? crudo(base, { camino, cabeceras: bearer('agente'), sinHost: true })
+    : crudo(base, { camino, cabeceras: { ...bearer('agente'), Host: host } }));
+  // Con token válido: la comprobación de Host va antes que la de token.
+  for (const camino of ['/api/estado', '/']) {
+    for (const host of ['evil.example', `127.0.0.1:${puerto + 1}`, `localhost:${puerto + 1}`, '127.0.0.1']) {
+      const r = await pedir(camino, host);
+      assert.equal(r.estado, 421, `${camino} Host=${host}`);
+      assert.deepEqual(JSON.parse(r.texto), { error: 'host_rechazado' });
+    }
+    // Sin cabecera Host no se atiende: Node la rechaza (400) antes del manejador.
+    assert.ok([400, 421].includes((await pedir(camino, null)).estado), `${camino} sin Host`);
+  }
+  for (const host of [`127.0.0.1:${puerto}`, `localhost:${puerto}`, `LOCALHOST:${puerto}`]) {
+    assert.equal((await pedir('/api/estado', host)).estado, 200, host);
+  }
+  // No escucha en otra interfaz: ni el loopback de IPv6 ni una dirección no local de
+  // esta máquina aceptan la conexión.
+  const conecta = host => new Promise(ok => {
+    const s = net.connect({ host, port: puerto });
+    s.setTimeout(2000, () => { s.destroy(); ok('sin respuesta'); });
+    s.once('connect', () => { s.destroy(); ok('conectó'); });
+    s.once('error', e => ok(e.code));
+  });
+  assert.notEqual(await conecta('::1'), 'conectó', 'IPv6 loopback');
+  const lan = Object.values(os.networkInterfaces()).flat().find(i => i && i.family === 'IPv4' && !i.internal)?.address;
+  if (lan) assert.notEqual(await conecta(lan), 'conectó', `dirección no local ${lan}`);
+});
+
+test('API: estado devuelve estado.json con sano; config se lee y se valida al guardar', async t => {
+  const { rutas, api, pedir } = await abrir(t);
+  d.escribirEstado({ estado: 'conectado', cuenta: NUM }, rutas.home);
+  const e = await pedir('GET', '/api/estado');
+  assert.equal(e.estado, 200);
+  assert.deepEqual(e.datos, d.leerEstado(rutas.home));
+  assert.equal(e.datos.sano, true);
+  assert.equal(e.cabeceras.get('content-type'), 'application/json; charset=utf-8');
+  assert.equal(e.cabeceras.get('cache-control'), 'no-store');
+
+  assert.deepEqual((await pedir('GET', '/api/config', { tipo: 'panel' })).datos, d.leerConfig(rutas.home));
+  const mala = await pedir('PUT', '/api/config', { tipo: 'panel', cuerpo: { puerto: 80 } });
+  assert.equal(mala.estado, 400);
+  assert.equal(mala.datos.error, 'config_invalida: puerto');
+  const desconocida = await pedir('PUT', '/api/config', { tipo: 'panel', cuerpo: { otra: 1 } });
+  assert.equal(desconocida.estado, 400);
+  assert.equal(desconocida.datos.error, 'config_invalida: clave otra');
+  const rota = await pedir('PUT', '/api/config', { tipo: 'panel', cuerpo: '{no es json' });
+  assert.equal(rota.estado, 400);
+  assert.equal(rota.datos.error, 'json_invalido');
+  assert.equal(d.leerConfig(rutas.home).puerto, api.puerto, 'una config inválida no se escribe');
+});
+
+test('API: enviar crea un trabajo pendiente con origen api; aprobar y rechazar lo mueven de carpeta', async t => {
+  const { rutas, pedir } = await abrir(t);
+  const enviado = await pedir('POST', '/api/enviar', { cuerpo: { to: '+593 99 123 4567', text: 'hola' } });
+  assert.equal(enviado.estado, 200);
+  assert.deepEqual(Object.keys(enviado.datos).sort(), ['estado', 'id']);
+  assert.equal(enviado.datos.estado, 'pendiente');
+  const { id } = enviado.datos;
+  const pendiente = path.join(rutas.bandeja.pendientes, `${id}.json`);
+  assert.ok(fs.existsSync(pendiente), 'queda en pendientes/, no en salida/');
+  const trabajo = JSON.parse(fs.readFileSync(pendiente, 'utf8'));
+  assert.equal(trabajo.origen, 'api');
+  assert.equal(trabajo.to, NUM);
+  const bandeja = await pedir('GET', '/api/bandeja');
+  assert.deepEqual([bandeja.datos.pendientes[0].id, bandeja.datos.salida.length], [id, 0]);
+
+  for (const [cuerpo, error] of [[{ text: 'sin destino' }, /^trabajo_invalido: to/], [{ to: NUM }, /^trabajo_invalido: sin contenido/]]) {
+    const r = await pedir('POST', '/api/enviar', { cuerpo });
+    assert.equal(r.estado, 400);
+    assert.match(r.datos.error, error);
+  }
+  assert.equal(fs.readdirSync(rutas.bandeja.pendientes).length, 1, 'los inválidos no dejan trabajo');
+
+  assert.equal((await pedir('POST', `/api/bandeja/${id}/aprobar`, { tipo: 'panel' })).estado, 200);
+  assert.equal(fs.existsSync(pendiente), false);
+  assert.ok(fs.existsSync(path.join(rutas.bandeja.salida, `${id}.json`)), 'aprobado: salió a salida/');
+  assert.equal((await pedir('POST', `/api/bandeja/${id}/aprobar`, { tipo: 'panel' })).estado, 404);
+  const idMalo = await pedir('POST', '/api/bandeja/..%2F..%2Fx/aprobar', { tipo: 'panel' });
+  assert.equal(idMalo.estado, 400);
+  assert.equal(idMalo.datos.error, 'id_invalido');
+
+  const segundo = (await pedir('POST', '/api/enviar', { cuerpo: { to: NUM, text: 'otro' } })).datos.id;
+  assert.equal((await pedir('POST', `/api/bandeja/${segundo}/rechazar`, { tipo: 'panel' })).estado, 200);
+  assert.ok(fs.existsSync(path.join(rutas.bandeja.rechazados, `${segundo}.json`)), 'rechazado: salió a rechazados/');
+  assert.deepEqual(fs.readdirSync(rutas.bandeja.pendientes), []);
+
+  // Con aprobación automática, enviar deja el trabajo directamente en salida/.
+  await pedir('PUT', '/api/config', { tipo: 'panel', cuerpo: { aprobacion: 'automatica' } });
+  const auto = await pedir('POST', '/api/enviar', { cuerpo: { to: NUM, text: 'directo' } });
+  assert.equal(auto.datos.estado, 'en_cola');
+  assert.ok(fs.existsSync(path.join(rutas.bandeja.salida, `${auto.datos.id}.json`)));
+});
+
+test('API: media sirve solo archivos reales de media/; rutas, `..` y enlaces que salen se rechazan', async t => {
+  const { base, rutas, pedir, bearer } = await abrir(t);
+  fs.writeFileSync(path.join(rutas.media, 'foto.jpg'), 'jpeg-falso');
+  fs.mkdirSync(path.join(rutas.media, 'carpeta'));
+  if (process.platform !== 'win32') {
+    fs.symlinkSync(rutas.credenciales.panel, path.join(rutas.media, 'enlace'));
+    fs.symlinkSync('bucle', path.join(rutas.media, 'bucle'), 'file'); // enlace que apunta a sí mismo
+  }
+  const token = fs.readFileSync(rutas.credenciales.panel, 'utf8');
+
+  const buena = await pedir('GET', '/api/media/foto.jpg');
+  assert.equal(buena.estado, 200);
+  assert.equal(buena.texto, 'jpeg-falso');
+  assert.equal(buena.cabeceras.get('content-type'), 'image/jpeg');
+  assert.equal(buena.cabeceras.get('x-content-type-options'), 'nosniff');
+  assert.equal((await pedir('GET', '/api/media/foto.jpg', { tipo: null })).estado, 401, 'la media también exige token');
+
+  // En crudo: fetch reescribe `..` y `%2e%2e` antes de enviarlos.
+  const rechazados = ['/api/media/..%2Ftoken-panel', '/api/media/%2e%2e', '/api/media/%2e%2e%2Fcredenciales%2Ftoken-panel',
+    '/api/media/..', '/api/media/.', '/api/media/foto.jpg%00', '/api/media/a%2Fb', '/api/media/%252e%252e'];
+  if (process.platform !== 'win32') rechazados.push('/api/media/enlace');
+  for (const camino of rechazados) {
+    const r = await crudo(base, { camino, cabeceras: bearer('agente') });
+    assert.equal(r.estado, 400, camino);
+    assert.ok(!r.texto.includes(token), `${camino}: nunca entrega el token`);
+  }
+  // Sin archivo, en carpeta, demasiado largo o en bucle de enlaces: no hay tal archivo.
+  const ausentes = ['/api/media/no-existe.jpg', '/api/media/carpeta', `/api/media/${'a'.repeat(5000)}.jpg`];
+  if (process.platform !== 'win32') ausentes.push('/api/media/bucle');
+  for (const camino of ausentes) {
+    const r = await crudo(base, { camino, cabeceras: bearer('agente') });
+    assert.equal(r.estado, 404, camino);
+    assert.equal(JSON.parse(r.texto).error, 'no_existe', camino);
+  }
+  // Sin nombre no hay ruta de media.
+  assert.equal((await crudo(base, { camino: '/api/media/', cabeceras: bearer('agente') })).estado, 404);
+});
+
+test('API: un cuerpo mayor de 1 MB responde 413 y el límite exacto pasa', async t => {
+  const { pedir } = await abrir(t);
+  const inicio = `{"to":"${NUM}","text":"`, fin = '"}';
+  const justo = inicio + 'x'.repeat(MAX_CUERPO - inicio.length - fin.length) + fin;
+  assert.equal(Buffer.byteLength(justo), MAX_CUERPO);
+  const pasado = await pedir('POST', '/api/enviar', { cuerpo: justo });
+  assert.equal(pasado.estado, 400, 'llega al manejador: lo rechaza la validación del texto, no el tamaño');
+  assert.match(pasado.datos.error, /^trabajo_invalido: text demasiado largo/);
+  const grande = await pedir('POST', '/api/enviar', { cuerpo: justo + ' ' });
+  assert.equal(grande.estado, 413);
+  assert.deepEqual(grande.datos, { error: 'cuerpo_demasiado_grande' });
+});
+
+test('API: `/` sirve el panel sin token, con CSP estricta y sin caché', async t => {
+  // Usa el panel real en cuanto exista; hasta entonces, uno de prueba en una carpeta temporal.
+  const temporal = fs.existsSync(path.join(DIR_PANEL, 'index.html')) ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-panel-'));
+  if (temporal) {
+    fs.writeFileSync(path.join(temporal, 'index.html'), '<!doctype html>\n<html><body>panel de prueba</body></html>\n');
+    fs.writeFileSync(path.join(temporal, 'app.js'), 'console.log("panel de prueba");\n');
+  }
+  const { base, pedir } = await abrir(t, { dirPanel: temporal ?? undefined });
+  for (const camino of ['/', '/panel', '/panel/']) {
+    const r = await pedir('GET', camino, { tipo: null });
+    assert.equal(r.estado, 200, camino);
+    assert.equal(r.cabeceras.get('content-type'), 'text/html; charset=utf-8', camino);
+    assert.equal(r.cabeceras.get('content-security-policy'), CSP, camino);
+    assert.equal(r.cabeceras.get('x-content-type-options'), 'nosniff', camino);
+    assert.equal(r.cabeceras.get('referrer-policy'), 'no-referrer', camino);
+    assert.equal(r.cabeceras.get('cache-control'), 'no-store', camino);
+    assert.equal(r.cabeceras.get('access-control-allow-origin'), null, 'sin cabeceras CORS');
+    assert.match(r.texto, /<html/i, camino);
+  }
+  if (temporal) {
+    const js = await pedir('GET', '/panel/app.js', { tipo: null });
+    assert.equal(js.texto, 'console.log("panel de prueba");\n');
+    assert.equal(js.cabeceras.get('content-type'), 'text/javascript; charset=utf-8');
+  }
+  // Confinado a la carpeta del panel: no alcanza el código del motor. Todo `..` se
+  // rechaza, incluso el que sube y vuelve a entrar.
+  for (const camino of ['/..%2Fsrc%2Fdatos.mjs', '/panel/..%2F..%2Fsrc%2Fdatos.mjs', '/src/datos.mjs',
+    '/panel/estilo.css/../../app.js', '/panel/../panel/index.html', `/${'a'.repeat(5000)}.js`]) {
+    const r = await crudo(base, { camino });
+    assert.equal(r.estado, 404, camino);
+    assert.equal(JSON.parse(r.texto).error, 'no_encontrado', camino);
+    assert.ok(!r.texto.includes('homeDefecto'), `${camino}: no entrega código del motor`);
+  }
+  // Una ruta que no se puede resolver es error del cliente, no del servidor.
+  for (const camino of ['/panel/app.js%00', '/%FF']) {
+    const r = await crudo(base, { camino });
+    assert.equal(r.estado, 400, camino);
+    assert.equal(JSON.parse(r.texto).error, 'ruta_invalida', camino);
+  }
+  assert.equal((await crudo(base, { metodo: 'POST', camino: '/', cuerpo: 'x' })).estado, 405);
+
+  // Un enlace de dentro del panel no expone archivos de fuera. Solo donde se puede crear uno.
+  if (process.platform !== 'win32') {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-panel-enlace-'));
+    fs.symlinkSync(path.join(DIR_MODULOS, 'datos.mjs'), path.join(dir, 'enlace.js'));
+    const otra = await abrir(t, { dirPanel: dir });
+    const r = await otra.pedir('GET', '/enlace.js', { tipo: null });
+    assert.equal(r.estado, 404);
+    assert.ok(!r.texto.includes('homeDefecto'), 'no entrega código del motor');
+  }
+});
+
+test('API: qr devuelve null sin qr.txt y {qr, svg} cuando hay un QR vigente', async t => {
+  const { rutas, pedir } = await abrir(t);
+  assert.deepEqual((await pedir('GET', '/api/qr')).datos, { qr: null, svg: null });
+  fs.writeFileSync(rutas.qr, '2@abc123,datos-de-prueba\n');
+  const r = await pedir('GET', '/api/qr');
+  assert.equal(r.datos.qr, '2@abc123,datos-de-prueba');
+  assert.match(r.datos.svg, /^<svg[\s>]/);
+});
+
+test('API: chats agrega mensajes.jsonl por chat, con nombre, último, total y no leídos aproximados', async t => {
+  const { rutas, pedir } = await abrir(t);
+  assert.deepEqual((await pedir('GET', '/api/chats')).datos, [], 'sin mensajes todavía');
+  const ts = minuto => new Date(Date.UTC(2026, 10, 1, 12, 0, minuto)).toISOString();
+  const mensaje = (_id, minuto, chat, mas = {}) =>
+    JSON.stringify({ _id, ts: ts(minuto), chat, from: '593990000009', fromMe: false, type: 'conversation', text: 'texto', ...mas });
+  fs.writeFileSync(rutas.mensajes, [
+    mensaje('g1', 1, 'familia@g.us', { chatNombre: 'Familia' }),
+    mensaje('g2', 5, 'familia@g.us', { chatNombre: 'Familia' }),
+    mensaje('g3', 9, 'familia@g.us', { fromMe: true }),
+    mensaje('g4', 12, 'familia@g.us', { chatNombre: '' }),
+    mensaje('g5', 13, 'familia@g.us', { type: 'protocolMessage' }),
+    mensaje('t1', 3, 'oficina@g.us'),
+    mensaje('t2', 20, 'oficina@g.us'),
+    mensaje('a1', 30, `${NUM}@s.whatsapp.net`, { chatNombre: 'Ana', from: NUM }),
+    'línea-rota{',
+    '',
+  ].join('\n') + '\n');
+  fs.writeFileSync(rutas.grupos, JSON.stringify({ 'oficina@g.us': 'Oficina' }));
+  const r = await pedir('GET', '/api/chats');
+  assert.deepEqual(r.datos, [
+    { chat: `${NUM}@s.whatsapp.net`, nombre: 'Ana', ultimo: ts(30), total: 1, noLeidosAprox: 1, numero: NUM, enviable: true },
+    { chat: 'oficina@g.us', nombre: 'Oficina', ultimo: ts(20), total: 2, noLeidosAprox: 2, numero: null, enviable: false },
+    { chat: 'familia@g.us', nombre: 'Familia', ultimo: ts(12), total: 4, noLeidosAprox: 1, numero: null, enviable: false },
+  ]);
+  // Un grupos.json dañado no tumba la lista: solo deja el grupo sin nombre.
+  fs.writeFileSync(rutas.grupos, 'null');
+  const dañado = await pedir('GET', '/api/chats');
+  assert.equal(dañado.estado, 200);
+  assert.equal(dañado.datos[1].chat, 'oficina@g.us');
+  assert.equal(dañado.datos[1].nombre, null);
+});
+
+test('API: mensajes aplica chat, q y de, y devuelve los últimos en orden', async t => {
+  const { rutas, pedir } = await abrir(t);
+  const linea = (i, chat, text) => JSON.stringify({
+    _id: `m${i}`, ts: new Date(Date.UTC(2026, 10, 2, 0, 0, i)).toISOString(), chat, from: NUM,
+    fromMe: i % 2 === 0, type: 'conversation', text,
+  });
+  fs.writeFileSync(rutas.mensajes, [
+    linea(1, 'a@s.whatsapp.net', 'uno'), linea(2, 'b@g.us', 'dos canción'), linea(3, 'a@s.whatsapp.net', 'tres'),
+    linea(4, 'a@s.whatsapp.net', 'cuatro CANCION'), linea(5, 'b@g.us', 'cinco'),
+  ].join('\n') + '\n');
+  const ids = async consulta => (await pedir('GET', `/api/mensajes${consulta}`)).datos.map(m => m._id);
+  assert.deepEqual(await ids('?chat=a@s.whatsapp.net&limite=2'), ['m3', 'm4']);
+  assert.deepEqual(await ids('?q=cancion&limite=500'), ['m2', 'm4']);
+  assert.deepEqual(await ids('?de=593991234567'), ['m1', 'm2', 'm3', 'm4', 'm5']);
+  assert.deepEqual(await ids('?desde=2026-11-02T00:00:04Z'), ['m4', 'm5']);
+});
+
+test('API: vincular llama al servicio; 409 si ya hay sesión y 503 sin servicio', async t => {
+  const sin = await abrir(t);
+  const r = await sin.pedir('POST', '/api/vincular', { tipo: 'panel', cuerpo: {} });
+  assert.equal(r.estado, 503);
+  assert.deepEqual(r.datos, { error: 'servicio_no_disponible' });
+
+  let llamadas = 0;
+  const bueno = await abrir(t, { servicio: { vincularDeNuevo: async () => { llamadas++; } } });
+  assert.deepEqual((await bueno.pedir('POST', '/api/vincular', { tipo: 'panel', cuerpo: {} })).datos, { ok: true });
+  assert.equal(llamadas, 1);
+
+  for (const error of [Object.assign(new Error('ya hay sesión'), { code: 'ya_vinculado' }), new Error('ya_vinculado: hay sesión')]) {
+    const malo = await abrir(t, { servicio: { vincularDeNuevo: async () => { throw error; } } });
+    const x = await malo.pedir('POST', '/api/vincular', { tipo: 'panel', cuerpo: {} });
+    assert.equal(x.estado, 409);
+    assert.match(x.datos.error, /^ya_vinculado/);
+  }
+});
+
+// Los módulos de las piezas paralelas se construyen a la vez que esta prueba.
+test('API: contactos y estadísticas sirven lo de su módulo, o 503 si aún no está construido', async t => {
+  const { home, pedir } = await abrir(t);
+  for (const [camino, fichero] of [['/api/contactos?q=ana', 'contactos.mjs'], ['/api/estadisticas', 'estadisticas.mjs']]) {
+    const r = await pedir('GET', camino);
+    if (!fs.existsSync(path.join(DIR_MODULOS, fichero))) {
+      assert.equal(r.estado, 503, camino);
+      assert.deepEqual(r.datos, { error: 'modulo_no_disponible' });
+      continue;
+    }
+    const modulo = await import(`../src/${fichero}`);
+    assert.equal(r.estado, 200, camino);
+    assert.deepEqual(r.datos, fichero === 'contactos.mjs' ? modulo.buscar('ana', home) : modulo.calcular(home));
+  }
+});
+
+test('API: enviar por nombre resuelve el destino; uno ambiguo responde 409 con candidatos', async t => {
+  if (!fs.existsSync(path.join(DIR_MODULOS, 'contactos.mjs'))) return t.skip('contactos.mjs aún no construido');
+  const { agregar } = await import('../src/contactos.mjs');
+  const { home, rutas, pedir } = await abrir(t);
+  agregar('Ana Norte', '593991234567', '', home);
+  agregar('Ana Sur', '593987654321', '', home);
+  agregar('Luis Perez', '593990000006', '', home);
+
+  const unico = await pedir('POST', '/api/enviar', { cuerpo: { nombre: 'Luis Perez', text: 'hola' } });
+  assert.equal(unico.estado, 200);
+  const trabajo = JSON.parse(fs.readFileSync(path.join(rutas.bandeja.pendientes, `${unico.datos.id}.json`), 'utf8'));
+  assert.deepEqual([trabajo.to, trabajo.nombre], ['593990000006', 'Luis Perez']);
+
+  const ambiguo = await pedir('POST', '/api/enviar', { cuerpo: { nombre: 'Ana', text: 'hola' } });
+  assert.equal(ambiguo.estado, 409);
+  assert.equal(ambiguo.datos.candidatos.length, 2);
+  assert.match(ambiguo.datos.error, /^contacto_ambiguo/);
+  const ninguno = await pedir('POST', '/api/enviar', { cuerpo: { nombre: 'Inexistente', text: 'hola' } });
+  assert.equal(ninguno.estado, 404);
+  assert.match(ninguno.datos.error, /^contacto_no_encontrado/);
+  assert.equal(fs.readdirSync(rutas.bandeja.pendientes).length, 1, 'ni el ambiguo ni el inexistente dejan trabajo');
+
+  // Un chat individual sin chatNombre toma su nombre de la libreta.
+  const mensaje = { _id: 'm1', ts: '2026-11-01T12:00:00.000Z', chat: '593990000006@s.whatsapp.net', from: '593990000006', fromMe: false, type: 'conversation', text: 'hola' };
+  fs.writeFileSync(rutas.mensajes, JSON.stringify(mensaje) + '\n');
+  const chats = await pedir('GET', '/api/chats');
+  assert.equal(chats.datos[0].nombre, 'Luis Perez');
+});
+
+test('transcribir: apagada de fábrica rechaza; con {archivo} corre el comando sin shell', async t => {
+  const { rutas } = await abrir(t);
+  const archivo = path.join(rutas.media, 'voz ; echo inyectado.ogg');
+  fs.writeFileSync(archivo, 'ogg-falso');
+  await assert.rejects(transcribir(archivo, rutas.home), /transcripcion_apagada/);
+
+  d.guardarConfig({ transcripcion: { activa: true, orden: ['comando'], comando: plantillaNode('process.stdout.write(process.argv[1])') } }, rutas.home);
+  const real = fs.realpathSync(archivo);
+  // Con un shell, `; echo inyectado` habría corrido aparte y el stdout no sería la ruta.
+  assert.deepEqual(await transcribir(archivo, rutas.home), { texto: real, motor: 'comando', saltos: [] });
+  assert.deepEqual(await transcribir('voz ; echo inyectado.ogg', rutas.home), { texto: real, motor: 'comando', saltos: [] }, 'un nombre relativo se busca en media/');
+  await assert.rejects(transcribir('no-existe.ogg', rutas.home), /archivo_no_existe/);
+  await assert.rejects(transcribir('../config.json', rutas.home), /archivo_invalido: fuera de media\//);
+  await assert.rejects(transcribir(rutas.media, rutas.home), /archivo_invalido|archivo_no_existe/);
+
+  d.guardarConfig({ transcripcion: { activa: true, orden: ['comando'], comando: '   ' } }, rutas.home);
+  await assert.rejects(transcribir(archivo, rutas.home, { sinCache: true }), /transcripcion_sin_comando/);
+});
+
+test('transcribir: con {wav} convierte antes con ffmpeg a 16 kHz mono y retira el temporal',
+  { skip: process.platform === 'win32' }, async t => {
+    const { rutas } = await abrir(t);
+    // El nombre lleva `;`: ni ffmpeg ni el comando pueden pasar por un shell.
+    const archivo = path.join(rutas.media, 'nota ; echo inyectado.ogg');
+    fs.writeFileSync(archivo, 'ogg-falso');
+    // ffmpeg y el comando son dos programas falsos que dejan constancia de lo que reciben.
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-bin-'));
+    const programa = (nombre, cuerpo) => fs.writeFileSync(path.join(bin, nombre), cuerpo, { mode: 0o755 });
+    programa('ffmpeg', '#!/bin/sh\nprintf "%s\\n" "$@" > "$BTOCHASQUI_PRUEBA_BIN/ffmpeg.args"\ncp "$6" "${11}"\n');
+    programa('describir', '#!/bin/sh\ntest -f "$1" && echo "existe|$1" || echo "ausente|$1"\n');
+    const { PATH: PATH0, BTOCHASQUI_PRUEBA_BIN: ENV0 } = process.env;
+    process.env.PATH = `${bin}${path.delimiter}${PATH0}`;
+    process.env.BTOCHASQUI_PRUEBA_BIN = bin;
+    t.after(() => { process.env.PATH = PATH0; process.env.BTOCHASQUI_PRUEBA_BIN = ENV0; });
+
+    d.guardarConfig({ transcripcion: { activa: true, orden: ['comando'], comando: 'describir {wav}' } }, rutas.home);
+    const { texto } = await transcribir(archivo, rutas.home);
+    const [estado, wav] = texto.split('|');
+    assert.equal(estado, 'existe', 'el WAV ya está convertido cuando corre el comando');
+    assert.equal(path.basename(wav), 'audio.wav');
+    assert.equal(fs.existsSync(path.dirname(wav)), false, 'la carpeta temporal se retira al terminar');
+    assert.deepEqual(fs.readFileSync(path.join(bin, 'ffmpeg.args'), 'utf8').trim().split('\n'),
+      ['-nostats', '-loglevel', 'error', '-y', '-i', fs.realpathSync(archivo), '-ar', '16000', '-ac', '1', wav]);
+  });
+
+test('transcribir: errores claros si falta ffmpeg, el programa o falla el comando', async t => {
+  const { rutas } = await abrir(t);
+  const archivo = path.join(rutas.media, 'nota.ogg');
+  fs.writeFileSync(archivo, 'ogg-falso');
+  const config = comando => d.guardarConfig({ transcripcion: { activa: true, orden: ['comando'], comando } }, rutas.home);
+
+  config('programa-sin-marcas');
+  await assert.rejects(transcribir(archivo, rutas.home), /comando_invalido/);
+  config('programa-que-no-existe {archivo}');
+  await assert.rejects(transcribir(archivo, rutas.home), /comando_no_encontrado/);
+  config(plantillaNode("process.stderr.write('falló en prueba'); process.exit(2)"));
+  await assert.rejects(transcribir(archivo, rutas.home),
+    e => e.message.startsWith('transcripcion_fallida: ') && e.message.includes('falló en prueba'));
+  // Un comando que muere por una señal de fuera no se atribuye al tope de tiempo.
+  config(plantillaNode("process.kill(process.pid, 'SIGTERM')"));
+  await assert.rejects(transcribir(archivo, rutas.home), { message: 'transcripcion_interrumpida: SIGTERM' });
+
+  // Sin ffmpeg en PATH: el programa de la plantilla no depende de PATH.
+  const { PATH: PATH0 } = process.env;
+  process.env.PATH = fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-vacio-'));
+  t.after(() => { process.env.PATH = PATH0; });
+  config('ffmpeg {wav}');
+  await assert.rejects(transcribir(archivo, rutas.home), /ffmpeg_no_disponible/);
+});
+
+test('API: transcribir responde {texto, motor, saltos} o el error de la transcripción', async t => {
+  const { rutas, pedir } = await abrir(t);
+  fs.writeFileSync(path.join(rutas.media, 'nota.ogg'), 'ogg-falso');
+  const apagada = await pedir('POST', '/api/transcribir', { cuerpo: { media: 'nota.ogg' } });
+  assert.equal(apagada.estado, 400);
+  assert.deepEqual(apagada.datos, { error: 'transcripcion_apagada' });
+
+  const comando = plantillaNode("process.stdout.write('texto: ' + process.argv[1])");
+  assert.equal((await pedir('PUT', '/api/config', { tipo: 'panel', cuerpo: { transcripcion: { activa: true, orden: ['comando'], comando } } })).estado, 200);
+  const r = await pedir('POST', '/api/transcribir', { cuerpo: { media: 'nota.ogg' } });
+  assert.equal(r.estado, 200);
+  assert.deepEqual(r.datos, { texto: `texto: ${fs.realpathSync(path.join(rutas.media, 'nota.ogg'))}`, motor: 'comando', saltos: [] });
+  const falta = await pedir('POST', '/api/transcribir', { cuerpo: { media: 'nada.ogg' } });
+  assert.equal(falta.estado, 404);
+  assert.deepEqual(falta.datos, { error: 'archivo_no_existe' });
+
+  // Sin motor disponible devuelve 502 transcripcion_sin_motor con los saltos.
+  fs.writeFileSync(path.join(rutas.media, 'otra.ogg'), 'ogg-falso');
+  assert.equal((await pedir('PUT', '/api/config', { tipo: 'panel', cuerpo: { transcripcion: { activa: true, orden: ['whisper'], idioma: 'auto', modelo: 'base' } } })).estado, 200);
+  const sinMotor = await pedir('POST', '/api/transcribir', { cuerpo: { media: 'otra.ogg' } });
+  assert.equal(sinMotor.estado, 502);
+  assert.equal(sinMotor.datos.error, 'transcripcion_sin_motor');
+  assert.equal(sinMotor.datos.saltos[0].motor, 'whisper');
+});

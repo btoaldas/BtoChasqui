@@ -1,0 +1,38 @@
+.DS_Store
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.crt
+credentials/
+secrets/
+backups/
+tmp/
+.tmp/
+*.log
+node_modules/
+.venv/
+__pycache__/
+dist/
+build/
+coverage/
+evidence/runs/
+# datos de usuario: nunca al repositorio
+.btochasqui/
+sesion/
+sesion.*/
+mensajes.jsonl
+media/
+contactos.tsv
+credenciales/
+app/src-tauri/target/
+app/src-tauri/gen/
+# empaquetado (regenerable)
+app/src-tauri/binaries/
+app/src-tauri/recursos/
+
+# Binarios de transcripción: los arma scripts/empaquetar.mjs
+motor/nativos/

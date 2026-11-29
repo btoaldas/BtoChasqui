@@ -1,0 +1,3607 @@
+'use strict';
+
+(() => {
+  const CLAVE_TOKEN = 'btochasqui_token';
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  const ETIQUETAS_TIPO = {
+    conversation: 'Texto',
+    extendedTextMessage: 'Texto',
+    text: 'Texto',
+    texto: 'Texto',
+    imageMessage: 'Imágenes',
+    image: 'Imágenes',
+    imagen: 'Imágenes',
+    audioMessage: 'Audios',
+    audio: 'Audios',
+    videoMessage: 'Videos',
+    video: 'Videos',
+    documentMessage: 'Documentos',
+    document: 'Documentos',
+    documento: 'Documentos',
+    stickerMessage: 'Stickers',
+    sticker: 'Stickers',
+    locationMessage: 'Ubicación',
+    contactMessage: 'Contactos',
+    contactsArrayMessage: 'Contactos',
+    reactionMessage: 'Reacciones',
+  };
+
+  const ETIQUETAS_ORIGEN = {
+    manual: 'Manual',
+    sistema: 'Sistema',
+    macos: 'Mac',
+    archivo: 'Archivo',
+    vcf: 'vCard',
+    csv: 'CSV',
+    whatsapp: 'WhatsApp',
+    agenda: 'WhatsApp',
+    pushName: 'PushName',
+    pushname: 'PushName',
+  };
+
+  const EXT_IMAGEN = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp']);
+  const EXT_AUDIO = new Set(['ogg', 'opus', 'mp3', 'm4a', 'wav', 'aac', 'oga']);
+  const EXT_VIDEO = new Set(['mp4', 'webm', 'mov', 'mkv']);
+
+  const estadoApp = {
+    token: '',
+    vista: 'estado',
+    ultimoEstado: null,
+    ultimoQrClave: '',
+    blobUrlQr: null,
+    timerEstado: null,
+    timerVista: null,
+    timerTranscripcion: null,
+    timerToast: null,
+    timerBuscarContactos: null,
+    chats: [],
+    filtroChats: '',
+    firmaListaChats: '',
+    chatActivo: null,
+    firmaMensajesChat: '',
+    seqHilo: 0,
+    enviosChat: [],
+    enviosLocales: new Map(),
+    borradoresChat: new Map(),
+    adjuntoPendiente: null,
+    grabacion: null,
+    microfonoBloqueado: false,
+    enviandoChat: false,
+    timerNuevoChat: null,
+    cacheMediaChat: new Map(),
+    cacheMediaEnvios: new Map(),
+    cacheMediaBandeja: new Map(),
+    descargasEnCurso: new Map(),
+    transcripcionesChat: new Map(),
+    bandeja: { pendientes: [], salida: [], enviados: [], rechazados: [] },
+    tabBandeja: 'pendientes',
+    trabajoPorConfirmar: null,
+    configActual: null,
+    transcripcionEstado: null,
+    transcripcionOrden: [],
+  };
+
+  /* ------------------------------------------------------------------ *
+   * Utilidades DOM seguras (solo nodos y textContent, sin estilos en línea)
+   * ------------------------------------------------------------------ */
+
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function el(tag, props, ...hijos) {
+    const nodo = document.createElement(tag);
+    if (props) {
+      for (const [k, v] of Object.entries(props)) {
+        if (v === undefined || v === null || v === false) continue;
+        if (k === 'class') {
+          nodo.className = v;
+        } else if (k === 'text') {
+          nodo.textContent = String(v);
+        } else if (k === 'hidden') {
+          nodo.hidden = Boolean(v);
+        } else if (k.startsWith('on') && typeof v === 'function') {
+          nodo.addEventListener(k.slice(2).toLowerCase(), v);
+        } else {
+          nodo.setAttribute(k, v === true ? '' : String(v));
+        }
+      }
+    }
+    for (const hijo of hijos) {
+      if (hijo === undefined || hijo === null || hijo === false) continue;
+      if (typeof hijo === 'string' || typeof hijo === 'number') {
+        nodo.appendChild(document.createTextNode(String(hijo)));
+      } else {
+        nodo.appendChild(hijo);
+      }
+    }
+    return nodo;
+  }
+
+  function svgEl(tag, attrs, ...hijos) {
+    const nodo = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v === undefined || v === null) continue;
+        nodo.setAttribute(k, String(v));
+      }
+    }
+    for (const hijo of hijos) {
+      if (hijo === undefined || hijo === null || hijo === false) continue;
+      if (typeof hijo === 'string' || typeof hijo === 'number') {
+        nodo.appendChild(document.createTextNode(String(hijo)));
+      } else {
+        nodo.appendChild(hijo);
+      }
+    }
+    return nodo;
+  }
+
+  function mostrarToast(mensaje) {
+    const toast = $('toast');
+    toast.textContent = mensaje;
+    toast.hidden = false;
+    if (estadoApp.timerToast) window.clearTimeout(estadoApp.timerToast);
+    estadoApp.timerToast = window.setTimeout(() => {
+      toast.hidden = true;
+    }, 3200);
+  }
+
+  function mostrarAviso(idContenedor, texto, tipo) {
+    const caja = $(idContenedor);
+    if (!caja) return;
+    if (!texto) {
+      caja.hidden = true;
+      caja.textContent = '';
+      caja.className = 'aviso';
+      return;
+    }
+    caja.className = 'aviso' + (tipo ? ' aviso-' + tipo : '');
+    caja.textContent = texto;
+    caja.hidden = false;
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Formato de fechas, números, bytes y rutas de media
+   * ------------------------------------------------------------------ */
+
+  const fmtFechaHora = new Intl.DateTimeFormat('es', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  });
+  const fmtHora = new Intl.DateTimeFormat('es', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const fmtFechaCorta = new Intl.DateTimeFormat('es', {
+    day: '2-digit',
+    month: 'short',
+  });
+  const fmtFechaLarga = new Intl.DateTimeFormat('es', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+  const fmtNumero = new Intl.NumberFormat('es');
+
+  function parsearFecha(valor) {
+    if (!valor) return null;
+    if (valor instanceof Date) return Number.isNaN(valor.getTime()) ? null : valor;
+    if (typeof valor === 'number') {
+      const ms = valor < 1e12 ? valor * 1000 : valor;
+      const d = new Date(ms);
+      return Number.isNaN(d.getTime()) ? null : d;
+    }
+    const d = new Date(valor);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+
+  function formatearFechaHora(valor) {
+    const d = parsearFecha(valor);
+    return d ? fmtFechaHora.format(d) : '—';
+  }
+
+  function formatearHora(valor) {
+    const d = parsearFecha(valor);
+    return d ? fmtHora.format(d) : '';
+  }
+
+  function claveDiaLocal(d) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function etiquetaDia(valor) {
+    const d = parsearFecha(valor);
+    if (!d) return '';
+    const hoy = new Date();
+    const ayer = new Date();
+    ayer.setDate(hoy.getDate() - 1);
+    const clave = claveDiaLocal(d);
+    if (clave === claveDiaLocal(hoy)) return 'Hoy';
+    if (clave === claveDiaLocal(ayer)) return 'Ayer';
+    return fmtFechaLarga.format(d);
+  }
+
+  function formatearTiempoRelativo(valor) {
+    const d = parsearFecha(valor);
+    if (!d) return '';
+    const seg = Math.max(0, Math.round((Date.now() - d.getTime()) / 1000));
+    if (seg < 60) return `hace ${seg} s`;
+    const min = Math.round(seg / 60);
+    if (min < 60) return `hace ${min} min`;
+    const hrs = Math.round(min / 60);
+    if (hrs < 48) return `hace ${hrs} h`;
+    return `hace ${Math.round(hrs / 24)} días`;
+  }
+
+  function formatearBytes(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n < 0) return '—';
+    if (n === 0) return '0 B';
+    const unidades = ['B', 'KB', 'MB', 'GB', 'TB'];
+    // Unidades decimales, como el Finder, la consola y el LÉAME (574 MB, 1,6 GB).
+    const i = Math.min(unidades.length - 1, Math.floor(Math.log(n) / Math.log(1000)));
+    const val = n / Math.pow(1000, i);
+    return `${val >= 10 || i === 0 ? val.toFixed(0) : val.toFixed(1)} ${unidades[i]}`;
+  }
+
+  function formatearCuenta(cuenta) {
+    if (!cuenta) return 'Sin cuenta';
+    const limpio = String(cuenta).replace(/@.*$/, '');
+    if (/^\d{7,16}$/.test(limpio)) return '+' + limpio;
+    return limpio;
+  }
+
+  function nombreArchivoMedia(ruta) {
+    if (!ruta || typeof ruta !== 'string') return '';
+    const partes = ruta.split(/[/\\]/);
+    const base = partes[partes.length - 1] || '';
+    if (!base || base === '.' || base === '..') return '';
+    return base;
+  }
+
+  function extensionArchivo(nombre) {
+    const idx = nombre.lastIndexOf('.');
+    if (idx < 0) return '';
+    return nombre.slice(idx + 1).toLowerCase();
+  }
+
+  function clasificarMedia(tipo, nombreBase) {
+    const t = String(tipo || '');
+    const ext = extensionArchivo(nombreBase);
+    if (t === 'documentMessage' || t === 'document' || t === 'documento') {
+      return 'documento';
+    }
+    if (t === 'stickerMessage' || t === 'sticker') {
+      return 'sticker';
+    }
+    if (t === 'imageMessage' || t === 'image' || t === 'imagen' || EXT_IMAGEN.has(ext)) {
+      return 'imagen';
+    }
+    if (t === 'audioMessage' || t === 'audio' || t === 'ptt' || EXT_AUDIO.has(ext)) {
+      return 'audio';
+    }
+    if (t === 'videoMessage' || t === 'video' || EXT_VIDEO.has(ext)) {
+      return 'video';
+    }
+    return 'documento';
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Token y cliente API local
+   * ------------------------------------------------------------------ */
+
+  // El enlace trae un código de un solo uso (#codigo=…), nunca el token maestro:
+  // se canjea por una sesión efímera del servicio y el fragmento se borra en el acto.
+  // Caracteres de control, de dirección (bidi) e invisibles se muestran como ⟦U+XXXX⟧:
+  // un nombre o archivo de terceros no puede reordenar ni ocultar lo que se aprueba.
+  function visibleTexto(valor, conSaltos) {
+    let salida = '';
+    for (const c of String(valor == null ? '' : valor)) {
+      const n = c.codePointAt(0);
+      const permitido = conSaltos && (n === 10 || n === 9);
+      const oculto = !permitido && (n <= 0x1f || (n >= 0x7f && n <= 0x9f) || n === 0x061c || n === 0xfeff ||
+        n === 0x2028 || n === 0x2029 || (n >= 0x200b && n <= 0x200f) || (n >= 0x202a && n <= 0x202e) ||
+        (n >= 0x2066 && n <= 0x2069));
+      salida += oculto ? '⟦U+' + n.toString(16).toUpperCase().padStart(4, '0') + '⟧' : c;
+    }
+    return salida;
+  }
+
+  async function canjearCodigo() {
+    const hash = window.location.hash || '';
+    if (hash.length <= 1) return;
+    const codigo = new URLSearchParams(hash.slice(1)).get('codigo');
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    if (!codigo) return;
+    try {
+      const resp = await window.fetch('/api/sesion', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ codigo }),
+      });
+      if (!resp.ok) return;
+      const datos = await resp.json();
+      if (datos && datos.sesion) {
+        estadoApp.token = datos.sesion;
+        try {
+          window.sessionStorage.setItem(CLAVE_TOKEN, estadoApp.token);
+        } catch (_) {
+          // Modo privado estricto: conservar solo en memoria
+        }
+      }
+    } catch (_) {
+      // Sin red local: se muestra la pantalla de acceso.
+    }
+  }
+
+  function extraerToken() {
+    if (!estadoApp.token) {
+      try {
+        estadoApp.token = window.sessionStorage.getItem(CLAVE_TOKEN) || '';
+      } catch (_) {
+        estadoApp.token = '';
+      }
+    }
+    return estadoApp.token;
+  }
+
+  function detenerTemporizadores() {
+    if (estadoApp.timerEstado) {
+      window.clearTimeout(estadoApp.timerEstado);
+      estadoApp.timerEstado = null;
+    }
+    if (estadoApp.timerVista) {
+      window.clearInterval(estadoApp.timerVista);
+      estadoApp.timerVista = null;
+    }
+    if (estadoApp.timerTranscripcion) {
+      window.clearTimeout(estadoApp.timerTranscripcion);
+      estadoApp.timerTranscripcion = null;
+    }
+  }
+
+  function revocarCacheMedia(mapa) {
+    for (const url of mapa.values()) {
+      URL.revokeObjectURL(url);
+    }
+    mapa.clear();
+  }
+
+  function revocarQr() {
+    if (estadoApp.blobUrlQr) {
+      URL.revokeObjectURL(estadoApp.blobUrlQr);
+      estadoApp.blobUrlQr = null;
+    }
+    estadoApp.ultimoQrClave = '';
+  }
+
+  function revocarTodosLosBlobs() {
+    cancelarGrabacionVoz();
+    limpiarAdjuntoPendiente();
+    revocarQr();
+    revocarCacheMedia(estadoApp.cacheMediaChat);
+    revocarCacheMedia(estadoApp.cacheMediaEnvios);
+    revocarCacheMedia(estadoApp.cacheMediaBandeja);
+  }
+
+  function mostrarPantallaAcceso(mensaje) {
+    detenerTemporizadores();
+    revocarTodosLosBlobs();
+    $('app').hidden = true;
+    $('pantalla-acceso').hidden = false;
+    const msgEl = $('acceso-mensaje');
+    msgEl.replaceChildren();
+    if (mensaje) {
+      msgEl.appendChild(document.createTextNode(mensaje + ' '));
+    }
+    msgEl.appendChild(document.createTextNode('Abre el panel con '));
+    msgEl.appendChild(el('code', { text: 'btochasqui panel' }));
+    msgEl.appendChild(document.createTextNode(' o desde la aplicación.'));
+  }
+
+  function mostrarBannerRed(visible, mensaje) {
+    const banner = $('banner-red');
+    banner.hidden = !visible;
+    if (mensaje) $('banner-red-texto').textContent = mensaje;
+  }
+
+  async function api(ruta, opciones) {
+    const opts = opciones || {};
+    const cabeceras = new Headers(opts.headers || {});
+    cabeceras.set('Authorization', 'Bearer ' + estadoApp.token);
+    let cuerpoPeticion;
+    if (opts.rawBody !== undefined) {
+      if (!cabeceras.has('Content-Type')) {
+        cabeceras.set('Content-Type', opts.contentType || 'application/octet-stream');
+      }
+      cuerpoPeticion = opts.rawBody;
+    } else if (opts.body !== undefined) {
+      if (!cabeceras.has('Content-Type')) {
+        cabeceras.set('Content-Type', 'application/json');
+      }
+      cuerpoPeticion = JSON.stringify(opts.body);
+    }
+
+    let resp;
+    try {
+      resp = await window.fetch(ruta, {
+        method: opts.method || 'GET',
+        headers: cabeceras,
+        body: cuerpoPeticion,
+      });
+    } catch (_) {
+      mostrarBannerRed(true, 'Sin conexión con el servicio local de BtoChasqui.');
+      const err = new Error('Sin conexión con el servicio local.');
+      err.tipo = 'red';
+      throw err;
+    }
+
+    mostrarBannerRed(false);
+
+    if (resp.status === 401) {
+      estadoApp.token = '';
+      try {
+        window.sessionStorage.removeItem(CLAVE_TOKEN);
+      } catch (_) {}
+      mostrarPantallaAcceso('La sesión de acceso no es válida o expiró.');
+      const err = new Error('No autorizado');
+      err.status = 401;
+      err.tipo = 'auth';
+      throw err;
+    }
+
+    let datos = null;
+    const ct = resp.headers.get('content-type') || '';
+    if (ct.includes('application/json')) {
+      try {
+        datos = await resp.json();
+      } catch (_) {
+        datos = null;
+      }
+    } else {
+      try {
+        const texto = await resp.text();
+        if (texto) datos = { mensaje: texto };
+      } catch (_) {
+        datos = null;
+      }
+    }
+
+    if (resp.status === 503) {
+      const codigo = datos && datos.error ? datos.error : 'modulo_no_disponible';
+      const err = new Error(
+        codigo === 'modulo_no_disponible'
+          ? 'Esta sección aún no está disponible en el servicio.'
+          : (datos && (datos.mensaje || datos.error)) || 'Módulo no disponible temporalmente.'
+      );
+      err.status = 503;
+      err.codigo = codigo;
+      err.tipo = 'no_disponible';
+      throw err;
+    }
+
+    if (!resp.ok) {
+      const msg = (datos && (datos.mensaje || datos.error || datos.detalle)) || `Error HTTP ${resp.status}`;
+      const err = new Error(msg);
+      err.status = resp.status;
+      err.datos = datos;
+      err.tipo = resp.status === 403 ? 'permisos' : 'http';
+      throw err;
+    }
+
+    return datos;
+  }
+
+  // rutaApi: para la bandeja se pide el archivo exacto del trabajo, no un nombre en media/.
+  async function obtenerBlobMedia(nombreBase, cacheMap, rutaApi) {
+    if (!nombreBase) return null;
+    if (cacheMap.has(nombreBase)) return cacheMap.get(nombreBase);
+    const prefijo =
+      cacheMap === estadoApp.cacheMediaChat
+        ? 'chat:'
+        : cacheMap === estadoApp.cacheMediaEnvios
+          ? 'envio:'
+          : 'bandeja:';
+    const clave = prefijo + nombreBase;
+    if (estadoApp.descargasEnCurso.has(clave)) {
+      return estadoApp.descargasEnCurso.get(clave);
+    }
+
+    const promesa = (async () => {
+      try {
+        const resp = await window.fetch(rutaApi || ('/api/media/' + encodeURIComponent(nombreBase)), {
+          headers: { Authorization: 'Bearer ' + estadoApp.token },
+        });
+        if (resp.status === 401) {
+          estadoApp.token = '';
+          try {
+            window.sessionStorage.removeItem(CLAVE_TOKEN);
+          } catch (_) {}
+          mostrarPantallaAcceso('La sesión de acceso no es válida o expiró.');
+          return null;
+        }
+        if (!resp.ok) return null;
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        cacheMap.set(nombreBase, url);
+        return url;
+      } catch (_) {
+        return null;
+      } finally {
+        estadoApp.descargasEnCurso.delete(clave);
+      }
+    })();
+
+    estadoApp.descargasEnCurso.set(clave, promesa);
+    return promesa;
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Navegación entre vistas
+   * ------------------------------------------------------------------ */
+
+  const VISTAS = ['estado', 'resumen', 'chats', 'bandeja', 'contactos', 'ajustes', 'ia'];
+
+  function cambiarVista(nombre) {
+    if (!VISTAS.includes(nombre)) return;
+    const anterior = estadoApp.vista;
+    if (anterior === 'chats' && nombre !== 'chats') {
+      cancelarGrabacionVoz();
+      revocarCacheMedia(estadoApp.cacheMediaChat);
+      revocarCacheMedia(estadoApp.cacheMediaEnvios);
+      estadoApp.firmaMensajesChat = '';
+    }
+    if (anterior === 'bandeja' && nombre !== 'bandeja') {
+      revocarCacheMedia(estadoApp.cacheMediaBandeja);
+    }
+    if (anterior === 'ajustes' && nombre !== 'ajustes' && estadoApp.timerTranscripcion) {
+      window.clearTimeout(estadoApp.timerTranscripcion);
+      estadoApp.timerTranscripcion = null;
+    }
+
+    estadoApp.vista = nombre;
+
+    for (const v of VISTAS) {
+      const sec = $('vista-' + v);
+      if (sec) sec.hidden = v !== nombre;
+    }
+
+    const botones = document.querySelectorAll('.nav-item[data-vista]');
+    for (const btn of botones) {
+      if (btn.getAttribute('data-vista') === nombre) {
+        btn.setAttribute('aria-current', 'page');
+      } else {
+        btn.removeAttribute('aria-current');
+      }
+    }
+
+    if (estadoApp.timerVista) {
+      window.clearInterval(estadoApp.timerVista);
+      estadoApp.timerVista = null;
+    }
+
+    if (nombre === 'estado') {
+      cargarEstado();
+    } else if (nombre === 'resumen') {
+      cargarResumen();
+    } else if (nombre === 'chats') {
+      cargarChats(true);
+      if (estadoApp.chatActivo) {
+        cargarConversacionActiva(estadoApp.chatActivo, false);
+      }
+      cargarEstadoTranscripcion(false).then(() => {
+        if (estadoApp.vista === 'chats' && estadoApp.chatActivo) {
+          estadoApp.firmaMensajesChat = '';
+          cargarConversacionActiva(estadoApp.chatActivo, false);
+        }
+      });
+      estadoApp.timerVista = window.setInterval(() => {
+        if (estadoApp.vista === 'chats' && !document.hidden) {
+          cargarChats(false);
+          if (estadoApp.chatActivo) cargarConversacionActiva(estadoApp.chatActivo, false);
+        }
+      }, 3000);
+    } else if (nombre === 'bandeja') {
+      cargarBandeja();
+      estadoApp.timerVista = window.setInterval(() => {
+        if (estadoApp.vista === 'bandeja' && !document.hidden) {
+          const dlg = $('dialogo-confirmar');
+          if (!dlg || !dlg.open) cargarBandeja();
+        }
+      }, 10000);
+    } else if (nombre === 'contactos') {
+      cargarContactos($('input-buscar-contactos').value.trim());
+    } else if (nombre === 'ajustes') {
+      cargarConfig().then(() => {
+        if (estadoApp.vista === 'ajustes') cargarEstadoTranscripcion(true);
+      });
+    }
+  }
+
+  /* ------------------------------------------------------------------ *
+   * 1. Vincular / Estado
+   * ------------------------------------------------------------------ */
+
+  function actualizarPildoraEstado(est) {
+    const pildora = $('estado-pildora');
+    const texto = $('estado-pildora-texto');
+    const version = $('info-version');
+    const estado = est && est.estado ? est.estado : 'desconocido';
+
+    if (est && est.version) {
+      version.textContent = 'BtoChasqui v' + est.version;
+    }
+
+    let clase = 'estado-pildora-neutro';
+    let etiqueta = 'Sin estado';
+
+    if (estado === 'conectado') {
+      if (est.sano === false) {
+        clase = 'estado-pildora-alerta';
+        etiqueta = 'Conectado (latido atrasado)';
+      } else {
+        clase = 'estado-pildora-sano';
+        etiqueta = 'Conectado';
+      }
+    } else if (estado === 'esperando_qr') {
+      clase = 'estado-pildora-alerta';
+      etiqueta = 'Esperando QR';
+    } else if (estado === 'iniciando' || estado === 'conectando' || estado === 'reconectando') {
+      clase = 'estado-pildora-alerta';
+      etiqueta = estado === 'reconectando' ? 'Reconectando…' : 'Conectando…';
+    } else if (estado === 'qr_vencido') {
+      clase = 'estado-pildora-error';
+      etiqueta = 'QR vencido';
+    } else if (estado === 'sesion_cerrada') {
+      clase = 'estado-pildora-error';
+      etiqueta = 'Sesión cerrada';
+    } else {
+      etiqueta = estado;
+    }
+
+    pildora.className = 'estado-pildora ' + clase;
+    texto.textContent = etiqueta;
+  }
+
+  function renderizarEstado(est) {
+    estadoApp.ultimoEstado = est;
+    actualizarPildoraEstado(est);
+
+    const bloqueQr = $('bloque-qr');
+    const bloqueRevincular = $('bloque-revincular');
+    const bloqueTransicion = $('bloque-transicion');
+    const bloqueConectado = $('bloque-conectado');
+
+    bloqueQr.hidden = true;
+    bloqueRevincular.hidden = true;
+    bloqueTransicion.hidden = true;
+    bloqueConectado.hidden = true;
+
+    const estado = est && est.estado ? est.estado : '';
+
+    if (estado === 'esperando_qr') {
+      bloqueQr.hidden = false;
+      cargarQr();
+      return;
+    }
+
+    revocarQr();
+
+    if (estado === 'qr_vencido' || estado === 'sesion_cerrada') {
+      bloqueRevincular.hidden = false;
+      $('revincular-titulo').textContent =
+        estado === 'qr_vencido' ? 'El código QR venció' : 'Sesión cerrada desde el teléfono';
+      $('revincular-texto').textContent =
+        estado === 'qr_vencido'
+          ? 'El tiempo para escanear el código terminó. Genera uno nuevo para vincular tu WhatsApp.'
+          : 'La sesión anterior fue cerrada y se apartó de forma segura sin borrar tus mensajes ni contactos.';
+      const errEl = $('revincular-error');
+      if (est.ultimoError) {
+        errEl.textContent = 'Detalle: ' + est.ultimoError;
+        errEl.hidden = false;
+      } else {
+        errEl.hidden = true;
+      }
+      return;
+    }
+
+    if (estado === 'conectado') {
+      bloqueConectado.hidden = false;
+      const sano = est.sano !== false;
+      const punto = $('salud-punto');
+      const etq = $('salud-etiqueta');
+      punto.className = 'punto-grande' + (sano ? '' : ' punto-grande-alerta');
+      etq.className = 'etiqueta ' + (sano ? 'etiqueta-sano' : 'etiqueta-alerta');
+      etq.textContent = sano ? 'Saludable' : 'Latido atrasado';
+      $('salud-titulo').textContent = 'WhatsApp conectado';
+      $('salud-subtitulo').textContent = sano
+        ? 'El servicio local responde correctamente.'
+        : 'El último latido tiene más de 90 segundos. Comprueba si el servicio sigue activo.';
+
+      $('estado-cuenta').textContent = formatearCuenta(est.cuenta);
+      $('estado-desde').textContent = est.conectadoDesde
+        ? `${formatearFechaHora(est.conectadoDesde)} (${formatearTiempoRelativo(est.conectadoDesde)})`
+        : '—';
+      $('estado-latido').textContent = est.ts
+        ? `${formatearHora(est.ts)} (${formatearTiempoRelativo(est.ts)})`
+        : '—';
+      const metaPartes = [];
+      if (est.pid) metaPartes.push('PID ' + est.pid);
+      if (est.version) metaPartes.push('v' + est.version);
+      $('estado-meta').textContent = metaPartes.length ? metaPartes.join(' · ') : '—';
+      return;
+    }
+
+    // iniciando | conectando | reconectando | otro
+    bloqueTransicion.hidden = false;
+    const titulos = {
+      iniciando: 'Iniciando servicio…',
+      conectando: 'Conectando con WhatsApp…',
+      reconectando: 'Reconectando con WhatsApp…',
+    };
+    $('transicion-titulo').textContent = titulos[estado] || ('Estado: ' + (estado || 'desconocido'));
+    $('transicion-texto').textContent =
+      estado === 'reconectando'
+        ? 'El servicio perdió conexión temporalmente y está reintentando de forma segura.'
+        : 'Espera unos segundos. Esta pantalla se actualiza automáticamente.';
+    const errEl = $('transicion-error');
+    if (est && est.ultimoError) {
+      errEl.textContent = 'Último aviso: ' + est.ultimoError;
+      errEl.hidden = false;
+    } else {
+      errEl.hidden = true;
+    }
+  }
+
+  async function cargarQr() {
+    const img = $('qr-imagen');
+    const cargando = $('qr-cargando');
+    try {
+      const datos = await api('/api/qr');
+      const svg = datos && typeof datos.svg === 'string' ? datos.svg.trim() : '';
+      const qrTxt = datos && typeof datos.qr === 'string' ? datos.qr : '';
+
+      if (!svg && !qrTxt) {
+        revocarQr();
+        img.hidden = true;
+        cargando.textContent = 'Generando código QR…';
+        cargando.hidden = false;
+        return;
+      }
+
+      const clave = qrTxt || svg;
+      if (clave === estadoApp.ultimoQrClave && !img.hidden) {
+        return;
+      }
+
+      if (svg.startsWith('data:image/')) {
+        revocarQr();
+        estadoApp.ultimoQrClave = clave;
+        img.src = svg;
+        img.hidden = false;
+        cargando.hidden = true;
+      } else if (svg.includes('<svg')) {
+        revocarQr();
+        const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        estadoApp.blobUrlQr = url;
+        estadoApp.ultimoQrClave = clave;
+        img.src = url;
+        img.hidden = false;
+        cargando.hidden = true;
+      } else {
+        revocarQr();
+        img.hidden = true;
+        cargando.textContent = 'QR disponible solo en texto. Usa btochasqui vincular en la terminal.';
+        cargando.hidden = false;
+      }
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      if (err.tipo === 'no_disponible') {
+        mostrarAviso('aviso-estado', err.message, 'info');
+      }
+    }
+  }
+
+  function programarSiguienteEstado(est) {
+    if (estadoApp.timerEstado) {
+      window.clearTimeout(estadoApp.timerEstado);
+      estadoApp.timerEstado = null;
+    }
+    const estado = est && est.estado ? est.estado : '';
+    const rapido =
+      estado === 'esperando_qr' ||
+      estado === 'iniciando' ||
+      estado === 'conectando' ||
+      estado === 'reconectando';
+    const intervalo = rapido ? 3000 : 15000;
+    estadoApp.timerEstado = window.setTimeout(() => {
+      if (estadoApp.token) cargarEstado();
+    }, intervalo);
+  }
+
+  async function cargarEstado() {
+    try {
+      const est = await api('/api/estado');
+      mostrarAviso('aviso-estado', '');
+      renderizarEstado(est);
+      programarSiguienteEstado(est);
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      if (err.tipo === 'no_disponible') {
+        mostrarAviso('aviso-estado', err.message, 'info');
+      } else if (err.tipo !== 'red') {
+        mostrarAviso('aviso-estado', 'No se pudo consultar el estado: ' + err.message, 'error');
+      }
+      programarSiguienteEstado(null);
+    }
+  }
+
+  async function solicitarNuevoQr() {
+    const btn = $('btn-generar-qr');
+    btn.disabled = true;
+    try {
+      await api('/api/vincular', { method: 'POST', body: {} });
+      mostrarToast('Generando nuevo código QR…');
+      await cargarEstado();
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      if (err.status === 409) {
+        mostrarAviso('aviso-estado', 'Ya existe una sesión activa. Actualizando estado…', 'info');
+        await cargarEstado();
+      } else if (err.tipo === 'permisos') {
+        mostrarAviso('aviso-estado', 'Esta acción requiere el acceso de panel (abre con btochasqui panel).', 'alerta');
+      } else {
+        mostrarAviso('aviso-estado', 'No se pudo iniciar la vinculación: ' + err.message, 'error');
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  /* ------------------------------------------------------------------ *
+   * 2. Resumen (estadísticas + SVG propios)
+   * ------------------------------------------------------------------ */
+
+  function normalizarEstadisticas(raw) {
+    const d = raw && typeof raw === 'object' ? raw : {};
+
+    // Serie diaria (30 días)
+    const fuenteDias = d.porDia || d.dias || d.diario || d.ultimos30Dias || [];
+    let porDia = [];
+    if (Array.isArray(fuenteDias)) {
+      porDia = fuenteDias.map((item) => ({
+        fecha: String(item.fecha || item.dia || item.date || ''),
+        recibidos: Number(item.recibidos ?? item.entrantes ?? 0) || 0,
+        enviados: Number(item.enviados ?? item.salientes ?? 0) || 0,
+      }));
+    } else if (fuenteDias && typeof fuenteDias === 'object') {
+      porDia = Object.entries(fuenteDias).map(([fecha, val]) => ({
+        fecha,
+        recibidos: Number(val && (val.recibidos ?? val.entrantes) || 0) || 0,
+        enviados: Number(val && (val.enviados ?? val.salientes) || 0) || 0,
+      }));
+    }
+    porDia.sort((a, b) => a.fecha.localeCompare(b.fecha));
+    if (porDia.length > 30) porDia = porDia.slice(-30);
+
+    const sumaRec = porDia.reduce((acc, x) => acc + x.recibidos, 0);
+    const sumaEnv = porDia.reduce((acc, x) => acc + x.enviados, 0);
+
+    const total = Number(d.total ?? d.totalMensajes ?? d.mensajesTotal ?? (sumaRec + sumaEnv)) || 0;
+
+    // Hoy
+    let hoyRec = null;
+    let hoyEnv = null;
+    if (d.hoy && typeof d.hoy === 'object') {
+      hoyRec = Number(d.hoy.recibidos ?? d.hoy.entrantes ?? 0) || 0;
+      hoyEnv = Number(d.hoy.enviados ?? d.hoy.salientes ?? 0) || 0;
+    } else if (d.hoyRecibidos !== undefined || d.hoyEnviados !== undefined) {
+      hoyRec = Number(d.hoyRecibidos || 0) || 0;
+      hoyEnv = Number(d.hoyEnviados || 0) || 0;
+    } else {
+      const hoyLocal = claveDiaLocal(new Date());
+      const hoyUtc = new Date().toISOString().slice(0, 10);
+      const filaHoy = porDia.find((x) => x.fecha === hoyLocal || x.fecha === hoyUtc);
+      hoyRec = filaHoy ? filaHoy.recibidos : 0;
+      hoyEnv = filaHoy ? filaHoy.enviados : 0;
+    }
+
+    // Media
+    let mediaBytes = null;
+    let mediaArchivos = null;
+    if (typeof d.media === 'number') {
+      mediaBytes = d.media;
+    } else if (d.media && typeof d.media === 'object') {
+      mediaBytes = d.media.bytes ?? d.media.tamanoBytes ?? d.media.tamano ?? d.media.size ?? null;
+      mediaArchivos = d.media.archivos ?? d.media.cantidad ?? d.media.total ?? null;
+    } else {
+      mediaBytes = d.mediaBytes ?? d.tamanoMedia ?? d.tamanoMediaBytes ?? null;
+      mediaArchivos = d.mediaArchivos ?? d.cantidadMedia ?? null;
+    }
+
+    // Chats más activos
+    const fuenteChats = d.chatsActivos || d.chatsMasActivos || d.topChats || d.chats || [];
+    const chatsActivos = Array.isArray(fuenteChats)
+      ? fuenteChats.map((c) => ({
+          nombre: c.nombre || c.chatNombre || formatearCuenta(c.chat || c.jid || 'Chat'),
+          total: Number(c.total ?? c.mensajes ?? ((c.recibidos || 0) + (c.enviados || 0))) || 0,
+        }))
+      : [];
+
+    // Tipos de mensaje
+    const fuenteTipos = d.porTipo || d.tipos || d.tiposMensaje || {};
+    let porTipo = [];
+    if (Array.isArray(fuenteTipos)) {
+      porTipo = fuenteTipos.map((t) => ({
+        tipo: String(t.tipo || t.type || 'otro'),
+        total: Number(t.total ?? t.cantidad ?? t.count ?? 0) || 0,
+      }));
+    } else if (fuenteTipos && typeof fuenteTipos === 'object') {
+      porTipo = Object.entries(fuenteTipos).map(([tipo, cant]) => ({
+        tipo,
+        total: Number(cant) || 0,
+      }));
+    }
+    porTipo.sort((a, b) => b.total - a.total);
+
+    return {
+      total,
+      hoyRec,
+      hoyEnv,
+      totalRec: Number(d.recibidos ?? d.totalRecibidos ?? sumaRec) || 0,
+      totalEnv: Number(d.enviados ?? d.totalEnviados ?? sumaEnv) || 0,
+      mediaBytes,
+      mediaArchivos,
+      porDia,
+      chatsActivos,
+      porTipo,
+    };
+  }
+
+  function renderizarGraficoDias(porDia) {
+    const cont = $('grafico-dias');
+    const detalle = $('grafico-detalle');
+    cont.replaceChildren();
+
+    if (!porDia.length) {
+      cont.appendChild(el('p', { class: 'estado-vacio-linea', text: 'Todavía no hay mensajes registrados en los últimos 30 días.' }));
+      return;
+    }
+
+    const ancho = 760;
+    const alto = 224;
+    const mIzq = 44;
+    const mDer = 14;
+    const mArr = 14;
+    const mAbj = 30;
+    const anchoUtil = ancho - mIzq - mDer;
+    const altoUtil = alto - mArr - mAbj;
+
+    const maxCrudo = Math.max(1, ...porDia.map((d) => Math.max(d.recibidos, d.enviados)));
+    const pasos = 4;
+    const escala = Math.ceil(maxCrudo / pasos) * pasos;
+
+    const svg = svgEl('svg', {
+      class: 'svg-grafico',
+      viewBox: `0 0 ${ancho} ${alto}`,
+      role: 'img',
+      'aria-label': 'Gráfico de barras de mensajes recibidos y enviados en los últimos 30 días',
+    });
+
+    // Guías horizontales y eje Y
+    for (let i = 0; i <= pasos; i++) {
+      const val = Math.round((escala / pasos) * i);
+      const y = mArr + altoUtil - (altoUtil * i) / pasos;
+      svg.appendChild(svgEl('line', {
+        x1: mIzq,
+        y1: y.toFixed(1),
+        x2: ancho - mDer,
+        y2: y.toFixed(1),
+        class: i === 0 ? 'svg-eje' : 'svg-guia',
+      }));
+      svg.appendChild(svgEl('text', {
+        x: mIzq - 8,
+        y: (y + 4).toFixed(1),
+        'text-anchor': 'end',
+        class: 'svg-etiqueta',
+      }, fmtNumero.format(val)));
+    }
+
+    const pasoX = anchoUtil / porDia.length;
+    const anchoPar = Math.max(4, Math.min(18, pasoX * 0.72));
+    const anchoBarra = Math.max(2, (anchoPar - 1.5) / 2);
+    const cadaCuanto = porDia.length > 18 ? 5 : porDia.length > 10 ? 3 : 1;
+
+    porDia.forEach((dia, idx) => {
+      const cx = mIzq + pasoX * idx + pasoX / 2;
+      const xRec = cx - anchoPar / 2;
+      const xEnv = xRec + anchoBarra + 1.5;
+
+      const hRec = (dia.recibidos / escala) * altoUtil;
+      const hEnv = (dia.enviados / escala) * altoUtil;
+      const yRec = mArr + altoUtil - hRec;
+      const yEnv = mArr + altoUtil - hEnv;
+
+      const fechaCorta = formatearFechaDia(dia.fecha);
+      const resumen = `${fechaCorta}: ${fmtNumero.format(dia.recibidos)} recibidos, ${fmtNumero.format(dia.enviados)} enviados`;
+
+      const grupo = svgEl('g', {
+        class: 'svg-grupo-dia',
+        tabindex: '0',
+        role: 'button',
+        'aria-label': resumen,
+      });
+
+      grupo.appendChild(svgEl('title', {}, resumen));
+
+      if (hRec > 0) {
+        grupo.appendChild(svgEl('rect', {
+          x: xRec.toFixed(1),
+          y: yRec.toFixed(1),
+          width: anchoBarra.toFixed(1),
+          height: Math.max(1.5, hRec).toFixed(1),
+          rx: '1.5',
+          class: 'svg-barra-recibidos',
+        }));
+      }
+      if (hEnv > 0) {
+        grupo.appendChild(svgEl('rect', {
+          x: xEnv.toFixed(1),
+          y: yEnv.toFixed(1),
+          width: anchoBarra.toFixed(1),
+          height: Math.max(1.5, hEnv).toFixed(1),
+          rx: '1.5',
+          class: 'svg-barra-enviados',
+        }));
+      }
+
+      // Área interactiva transparente por columna para facilitar hover/foco incluso en días con 0
+      grupo.appendChild(svgEl('rect', {
+        x: (mIzq + pasoX * idx).toFixed(1),
+        y: mArr,
+        width: pasoX.toFixed(1),
+        height: altoUtil,
+        fill: 'transparent',
+      }));
+
+      const mostrarDetalle = () => {
+        detalle.textContent = resumen;
+      };
+      grupo.addEventListener('mouseenter', mostrarDetalle);
+      grupo.addEventListener('focus', mostrarDetalle);
+      grupo.addEventListener('click', mostrarDetalle);
+
+      svg.appendChild(grupo);
+
+      if (idx === 0 || idx === porDia.length - 1 || idx % cadaCuanto === 0) {
+        svg.appendChild(svgEl('text', {
+          x: cx.toFixed(1),
+          y: alto - 8,
+          'text-anchor': 'middle',
+          class: 'svg-etiqueta',
+        }, fechaCorta));
+      }
+    });
+
+    cont.appendChild(svg);
+  }
+
+  function formatearFechaDia(isoDia) {
+    if (!isoDia) return '';
+    const partes = isoDia.slice(0, 10).split('-');
+    if (partes.length === 3) {
+      const d = new Date(Number(partes[0]), Number(partes[1]) - 1, Number(partes[2]));
+      if (!Number.isNaN(d.getTime())) return fmtFechaCorta.format(d);
+    }
+    return isoDia;
+  }
+
+  function renderizarListaBarras(idContenedor, filas, claseRelleno, textoVacio) {
+    const cont = $(idContenedor);
+    cont.replaceChildren();
+    if (!filas.length) {
+      cont.appendChild(el('p', { class: 'estado-vacio-linea', text: textoVacio }));
+      return;
+    }
+
+    const maximo = Math.max(1, ...filas.map((f) => f.valor));
+    for (const fila of filas.slice(0, 10)) {
+      const pct = Math.max(2, Math.round((fila.valor / maximo) * 100));
+      const barraSvg = svgEl('svg', {
+        class: 'svg-barra-horiz',
+        viewBox: '0 0 100 8',
+        preserveAspectRatio: 'none',
+        'aria-hidden': 'true',
+      },
+        svgEl('rect', { x: 0, y: 0, width: 100, height: 8, rx: 4, class: 'svg-barra-pista' }),
+        svgEl('rect', { x: 0, y: 0, width: pct, height: 8, rx: 4, class: claseRelleno })
+      );
+
+      cont.appendChild(el('div', { class: 'barra-fila' },
+        el('div', { class: 'barra-fila-texto' },
+          el('span', { class: 'barra-nombre', text: fila.etiqueta, title: fila.etiqueta }),
+          el('span', { class: 'barra-valor', text: fila.valorTexto })
+        ),
+        barraSvg
+      ));
+    }
+  }
+
+  async function cargarResumen() {
+    try {
+      const raw = await api('/api/estadisticas');
+      mostrarAviso('aviso-resumen', '');
+      const stats = normalizarEstadisticas(raw);
+
+      $('kpi-total').textContent = fmtNumero.format(stats.total);
+      $('kpi-hoy-recibidos').textContent = fmtNumero.format(stats.hoyRec);
+      $('kpi-recibidos-sub').textContent = `${fmtNumero.format(stats.totalRec)} en los últimos 30 días`;
+      $('kpi-hoy-enviados').textContent = fmtNumero.format(stats.hoyEnv);
+      $('kpi-enviados-sub').textContent = `${fmtNumero.format(stats.totalEnv)} en los últimos 30 días`;
+
+      $('kpi-media').textContent = stats.mediaBytes !== null ? formatearBytes(stats.mediaBytes) : '—';
+      $('kpi-media-sub').textContent =
+        stats.mediaArchivos !== null
+          ? `${fmtNumero.format(stats.mediaArchivos)} archivos guardados`
+          : 'Espacio en carpeta local';
+
+      renderizarGraficoDias(stats.porDia);
+
+      renderizarListaBarras(
+        'lista-chats-activos',
+        stats.chatsActivos.map((c) => ({
+          etiqueta: c.nombre,
+          valor: c.total,
+          valorTexto: fmtNumero.format(c.total),
+        })),
+        'svg-barra-relleno',
+        'Aún no hay chats registrados.'
+      );
+
+      const totalTipos = stats.porTipo.reduce((acc, t) => acc + t.total, 0) || 1;
+      renderizarListaBarras(
+        'lista-tipos-mensaje',
+        stats.porTipo.map((t) => {
+          const pct = Math.round((t.total / totalTipos) * 100);
+          return {
+            etiqueta: ETIQUETAS_TIPO[t.tipo] || t.tipo,
+            valor: t.total,
+            valorTexto: `${fmtNumero.format(t.total)} (${pct} %)`,
+          };
+        }),
+        'svg-barra-relleno-sec',
+        'Aún no hay tipos de mensaje registrados.'
+      );
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      if (err.tipo === 'no_disponible') {
+        mostrarAviso('aviso-resumen', err.message, 'info');
+      } else if (err.tipo !== 'red') {
+        mostrarAviso('aviso-resumen', 'No se pudieron cargar las estadísticas: ' + err.message, 'error');
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------ *
+   * 3. Chats tipo WhatsApp, media por blob: y compositor
+   * ------------------------------------------------------------------ */
+
+  function soloDigitos(valor) {
+    return String(valor || '').replace(/\D/g, '');
+  }
+
+  function obtenerNumeroChat(chatObj) {
+    if (!chatObj) return '';
+    const directo = soloDigitos(chatObj.numero);
+    if (directo.length >= 6) return directo;
+    const m = /^(\d+)@s\.whatsapp\.net$/.exec(String(chatObj.chat || ''));
+    return m ? m[1] : '';
+  }
+
+  function esChatGrupo(chatObj) {
+    return Boolean(chatObj && String(chatObj.chat || '').endsWith('@g.us'));
+  }
+
+  function esChatEnviable(chatObj) {
+    if (!chatObj) return false;
+    if (typeof chatObj.enviable === 'boolean') {
+      return chatObj.enviable && Boolean(obtenerNumeroChat(chatObj));
+    }
+    return !esChatGrupo(chatObj) && Boolean(obtenerNumeroChat(chatObj));
+  }
+
+  function motivoNoEnviable(chatObj) {
+    if (esChatGrupo(chatObj)) {
+      return 'Solo lectura: el envío a grupos está desactivado en BtoChasqui.';
+    }
+    if (!obtenerNumeroChat(chatObj)) {
+      return 'Solo lectura: este chat no tiene un número de teléfono asociado para enviar mensajes.';
+    }
+    return 'Solo lectura: no es posible enviar mensajes a este chat.';
+  }
+
+  function inicialesChat(nombre, chatId) {
+    const limpio = visibleTexto(nombre || '').trim();
+    if (!limpio) return String(chatId || '').endsWith('@g.us') ? 'G' : '#';
+    const palabras = limpio.split(/\s+/).filter((p) => /[A-Za-z0-9ÁÉÍÓÚÜÑáéíóúüñ]/.test(p));
+    if (palabras.length >= 2) {
+      return (palabras[0][0] + palabras[1][0]).toUpperCase();
+    }
+    const soloTexto = limpio.replace(/[^A-Za-z0-9ÁÉÍÓÚÜÑáéíóúüñ]/g, '');
+    return (soloTexto.slice(0, 2) || limpio[0] || '#').toUpperCase();
+  }
+
+  function formatearDuracion(segundos) {
+    const total = Math.max(0, Math.floor(Number(segundos) || 0));
+    const min = Math.floor(total / 60);
+    const seg = total % 60;
+    return `${min}:${String(seg).padStart(2, '0')}`;
+  }
+
+  function normalizarTextoUltimo(ultimo) {
+    if (!ultimo) return { hora: '', texto: '' };
+    if (typeof ultimo === 'string') {
+      const d = parsearFecha(ultimo);
+      return d ? { hora: formatearFechaCortaOHora(d), texto: '' } : { hora: '', texto: ultimo };
+    }
+    if (typeof ultimo === 'object') {
+      const d = parsearFecha(ultimo.ts || ultimo.fecha);
+      const texto = ultimo.text || ultimo.texto || (ultimo.media ? 'Adjunto' : '');
+      return { hora: d ? formatearFechaCortaOHora(d) : '', texto };
+    }
+    return { hora: '', texto: '' };
+  }
+
+  function formatearFechaCortaOHora(d) {
+    if (!d) return '';
+    return claveDiaLocal(d) === claveDiaLocal(new Date()) ? fmtHora.format(d) : fmtFechaCorta.format(d);
+  }
+
+  function mensajeErrorEnvio(err) {
+    const raw = String((err && err.message) || '');
+    if ((err && err.status === 413) || raw.includes('adjunto_demasiado_grande')) {
+      return 'El archivo supera el tamaño máximo permitido.';
+    }
+    if (raw.includes('demasiados_pendientes')) {
+      return 'Hay demasiados envíos pendientes en la Bandeja. Revísala antes de enviar más.';
+    }
+    if (raw.includes('audio_no_convertido')) {
+      return 'No se pudo convertir la nota de voz (se requiere ffmpeg para este formato).';
+    }
+    if ((err && err.status === 403) || raw.includes('requiere_token_panel')) {
+      return 'Esta acción requiere sesión válida del panel.';
+    }
+    if (raw) return 'No se pudo enviar: ' + visibleTexto(raw);
+    return 'No se pudo enviar el mensaje.';
+  }
+
+  function normalizarEnvio(raw, estadoForzado) {
+    const { trabajo: t, resultado: res } = normalizarTrabajo(raw);
+    const estadoBruto = String(estadoForzado || (raw && raw.estado) || t.estado || '').toLowerCase();
+    const errorTexto = (raw && raw.error) || t.error || (res && res.error) || '';
+    const fallo = Boolean(errorTexto) || (res && res.success === false) || estadoBruto === 'error' || estadoBruto === 'fallido';
+
+    let estado = 'en_cola';
+    if (fallo) {
+      estado = 'error';
+    } else if (estadoBruto === 'pendiente' || estadoBruto === 'pendientes') {
+      estado = 'pendiente';
+    } else if (estadoBruto === 'en_cola' || estadoBruto === 'salida' || estadoBruto === 'cola') {
+      estado = 'en_cola';
+    } else if (estadoBruto === 'enviado' || estadoBruto === 'enviados') {
+      estado = 'enviado';
+    } else if (estadoBruto === 'rechazado' || estadoBruto === 'rechazados') {
+      estado = 'rechazado';
+    } else if (res && res.success === true) {
+      estado = 'enviado';
+    }
+
+    return {
+      id: t.id || (raw && raw.id) || '',
+      to: soloDigitos(t.to || (raw && raw.to) || ''),
+      text: typeof t.text === 'string' ? t.text : '',
+      // /api/chat/envios no expone rutas del disco: el tipo dice si lleva archivo o voz.
+      media: t.media || (t.tipo === 'archivo' ? 'archivo' : ''),
+      audio: t.audio || (t.tipo === 'voz' ? 'voz' : ''),
+      ptt: Boolean(t.ptt || (raw && raw.ptt)),
+      fileName: t.fileName || (raw && raw.fileName) || nombreArchivoMedia(t.media || t.audio) || '',
+      seconds: Number(t.seconds || (raw && raw.seconds) || 0) || 0,
+      creado: t.creado || (raw && raw.creado) || (res && res.ts) || '',
+      estado,
+      error: errorTexto ? String(errorTexto) : '',
+      resultado: res || null,
+      messageId: String(t.messageId || (res && (res.message_id || res.messageId)) || ''),
+      enviadoTs: t.enviadoTs || (res && res.ts) || '',
+    };
+  }
+
+  function normalizarListaEnvios(datos) {
+    if (!datos) return [];
+    if (Array.isArray(datos)) {
+      return datos.map((item) => normalizarEnvio(item));
+    }
+    if (Array.isArray(datos.envios)) {
+      return datos.envios.map((item) => normalizarEnvio(item));
+    }
+    if (Array.isArray(datos.trabajos)) {
+      return datos.trabajos.map((item) => normalizarEnvio(item));
+    }
+    if (typeof datos === 'object') {
+      const lista = [];
+      const carpetas = [
+        ['pendientes', 'pendiente'],
+        ['salida', 'en_cola'],
+        ['enviados', 'enviado'],
+        ['rechazados', 'rechazado'],
+      ];
+      for (const [k, est] of carpetas) {
+        if (Array.isArray(datos[k])) {
+          for (const item of datos[k]) lista.push(normalizarEnvio(item, est));
+        }
+      }
+      return lista;
+    }
+    return [];
+  }
+
+  function envioTieneEco(envio, ordenados, usados) {
+    if (envio.estado !== 'enviado') return false;
+    const res = envio.resultado || {};
+    const idsEco = [envio.messageId, res.message_id, res.messageId, res.waId, res.msgId].filter(Boolean).map(String);
+    const tEnvio = parsearFecha(envio.enviadoTs || envio.creado);
+    const msEnvio = tEnvio ? tEnvio.getTime() : 0;
+
+    for (let i = 0; i < ordenados.length; i++) {
+      if (usados.has(i)) continue;
+      const m = ordenados[i];
+      if (!m.fromMe) continue;
+
+      const mId = String(m.id || m._id || m.waId || '');
+      if (mId && idsEco.includes(mId)) {
+        usados.add(i);
+        return true;
+      }
+
+      // Con ID conocido solo vale la coincidencia exacta; la heurística es para envíos sin ID.
+      if (idsEco.length || !msEnvio) continue;
+      const tm = parsearFecha(m.ts);
+      if (!tm) continue;
+      const diff = tm.getTime() - msEnvio;
+      if (diff < -15000 || diff > 180000) continue;
+
+      if (envio.audio) {
+        const clase = clasificarMedia(m.type, nombreArchivoMedia(m.media));
+        if (clase === 'audio') {
+          usados.add(i);
+          return true;
+        }
+      } else if (envio.media) {
+        if (m.media && (!envio.text || String(m.text || '').trim() === envio.text.trim())) {
+          usados.add(i);
+          return true;
+        }
+      } else if (envio.text && String(m.text || '').trim() === envio.text.trim()) {
+        usados.add(i);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function actualizarCabeceraHilo(chatObj) {
+    if (!chatObj) return;
+    const esGrupo = esChatGrupo(chatObj);
+    const nombreVisible = visibleTexto(chatObj.nombre || formatearCuenta(chatObj.numero || chatObj.chat));
+    const avatar = $('hilo-avatar');
+    avatar.textContent = inicialesChat(chatObj.nombre || chatObj.numero || chatObj.chat, chatObj.chat);
+    avatar.className = 'chat-avatar' + (esGrupo ? ' chat-avatar-grupo' : '');
+
+    $('hilo-titulo').textContent = nombreVisible;
+    const meta = [];
+    if (esGrupo) {
+      meta.push('Grupo');
+    } else {
+      const num = obtenerNumeroChat(chatObj);
+      meta.push(num ? '+' + num : visibleTexto(formatearCuenta(chatObj.chat)));
+    }
+    if (chatObj.total) meta.push(`${fmtNumero.format(chatObj.total)} mensajes`);
+    if (!esChatEnviable(chatObj)) meta.push('Solo lectura');
+    $('hilo-subtitulo').textContent = meta.join(' · ');
+  }
+
+  function renderizarListaChats() {
+    const lista = $('lista-chats');
+    const scrollPrevio = lista.scrollTop;
+    lista.replaceChildren();
+    const q = estadoApp.filtroChats.trim().toLowerCase();
+
+    const filtrados = estadoApp.chats.filter((c) => {
+      if (!q) return true;
+      const texto = `${c.nombre || ''} ${c.numero || ''} ${c.chat || ''}`.toLowerCase();
+      return texto.includes(q);
+    });
+
+    if (!filtrados.length) {
+      lista.appendChild(el('p', {
+        class: 'estado-vacio-linea',
+        text: estadoApp.chats.length ? 'Ningún chat coincide con la búsqueda.' : 'Aún no hay conversaciones registradas.',
+      }));
+      return;
+    }
+
+    for (const c of filtrados) {
+      const activo = estadoApp.chatActivo && estadoApp.chatActivo.chat === c.chat;
+      const esGrupo = esChatGrupo(c);
+      const enviable = esChatEnviable(c);
+      const nombre = visibleTexto(c.nombre || formatearCuenta(c.numero || c.chat));
+      const ult = normalizarTextoUltimo(c.ultimo);
+      const sublinea = visibleTexto(
+        ult.texto || (c.total ? `${fmtNumero.format(c.total)} mensajes` : formatearCuenta(c.numero || c.chat))
+      );
+      const noLeidos = Number(c.noLeidosAprox || 0);
+
+      const item = el('button', {
+        type: 'button',
+        class: 'chat-item',
+        role: 'listitem',
+        'data-chat': c.chat || '',
+        'aria-current': activo ? 'true' : null,
+        onClick: () => abrirChat(c),
+      },
+        el('span', {
+          class: 'chat-avatar' + (esGrupo ? ' chat-avatar-grupo' : ''),
+          'aria-hidden': 'true',
+          text: inicialesChat(c.nombre || c.numero || c.chat, c.chat),
+        }),
+        el('div', { class: 'chat-item-cuerpo' },
+          el('div', { class: 'chat-item-linea1' },
+            el('span', { class: 'chat-item-nombre-wrap' },
+              el('span', { class: 'chat-item-nombre', text: nombre }),
+              esGrupo ? el('span', { class: 'chat-etiqueta-mini', text: 'Grupo' })
+                : (!enviable ? el('span', { class: 'chat-etiqueta-mini', text: 'Solo lectura' }) : null)
+            ),
+            el('span', { class: 'chat-item-hora', text: ult.hora })
+          ),
+          el('div', { class: 'chat-item-linea2' },
+            el('span', { class: 'chat-item-extracto', text: sublinea }),
+            noLeidos > 0 ? el('span', { class: 'chat-badge', text: noLeidos, 'aria-label': `${noLeidos} sin leer aproximados` }) : null
+          )
+        )
+      );
+      lista.appendChild(item);
+    }
+
+    lista.scrollTop = scrollPrevio;
+  }
+
+  async function cargarChats(mostrarErrores) {
+    try {
+      const datos = await api('/api/chats');
+      mostrarAviso('aviso-chats', '');
+      const lista = Array.isArray(datos) ? datos : (datos && Array.isArray(datos.chats) ? datos.chats : []);
+      estadoApp.chats = lista;
+
+      if (estadoApp.chatActivo) {
+        const numActivo = obtenerNumeroChat(estadoApp.chatActivo);
+        const actualizado = lista.find((c) =>
+          c.chat === estadoApp.chatActivo.chat || (numActivo && obtenerNumeroChat(c) === numActivo && !esChatGrupo(c))
+        );
+        if (actualizado) {
+          const cambioEnviable = esChatEnviable(actualizado) !== esChatEnviable(estadoApp.chatActivo);
+          estadoApp.chatActivo = actualizado;
+          actualizarCabeceraHilo(actualizado);
+          if (cambioEnviable) actualizarEstadoCompositor();
+        }
+      }
+
+      const firma = JSON.stringify([
+        estadoApp.filtroChats,
+        estadoApp.chatActivo ? estadoApp.chatActivo.chat : '',
+        lista.map((c) => [c.chat, c.nombre, c.ultimo, c.total, c.noLeidosAprox, c.numero, c.enviable]),
+      ]);
+      if (firma !== estadoApp.firmaListaChats) {
+        estadoApp.firmaListaChats = firma;
+        renderizarListaChats();
+      }
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      if (err.tipo === 'no_disponible') {
+        mostrarAviso('aviso-chats', err.message, 'info');
+      } else if (mostrarErrores && err.tipo !== 'red') {
+        mostrarAviso('aviso-chats', 'No se pudieron cargar los chats: ' + visibleTexto(err.message), 'error');
+      }
+    }
+  }
+
+  function soportaGrabacionVoz() {
+    return Boolean(
+      navigator.mediaDevices &&
+      typeof navigator.mediaDevices.getUserMedia === 'function' &&
+      typeof window.MediaRecorder === 'function'
+    );
+  }
+
+  function ajustarFilasCompositor() {
+    const ta = $('compositor-texto');
+    if (!ta) return;
+    const lineas = (ta.value || '').split('\n').length;
+    ta.rows = Math.min(5, Math.max(1, lineas));
+  }
+
+  function actualizarEstadoCompositor() {
+    const chatObj = estadoApp.chatActivo;
+    const compositor = $('compositor-chat');
+    const soloLectura = $('chat-solo-lectura');
+    const barra = $('compositor-barra');
+    const grabacionBar = $('compositor-grabacion');
+    const btnEnviar = $('btn-enviar-chat');
+    const btnAdjuntar = $('btn-adjuntar');
+    const btnVoz = $('btn-grabar-voz');
+    const ta = $('compositor-texto');
+
+    if (!chatObj) {
+      compositor.hidden = true;
+      soloLectura.hidden = true;
+      return;
+    }
+
+    const enviable = esChatEnviable(chatObj);
+    if (!enviable) {
+      cancelarGrabacionVoz();
+      compositor.hidden = true;
+      $('chat-solo-lectura-texto').textContent = motivoNoEnviable(chatObj);
+      soloLectura.hidden = false;
+      return;
+    }
+
+    soloLectura.hidden = true;
+    compositor.hidden = false;
+
+    const grabando = Boolean(estadoApp.grabacion);
+    grabacionBar.hidden = !grabando;
+    barra.hidden = grabando;
+
+    const tieneTexto = Boolean(ta && ta.value.trim().length > 0);
+    const tieneAdjunto = Boolean(estadoApp.adjuntoPendiente);
+    const ocupado = estadoApp.enviandoChat || grabando;
+
+    ta.disabled = ocupado;
+    ta.placeholder = tieneAdjunto ? 'Añade un pie opcional…' : 'Escribe un mensaje…';
+    btnAdjuntar.disabled = ocupado;
+    btnEnviar.disabled = ocupado || (!tieneTexto && !tieneAdjunto);
+
+    const sinMic = estadoApp.microfonoBloqueado || !soportaGrabacionVoz();
+    btnVoz.disabled = ocupado || sinMic;
+    if (sinMic && !soportaGrabacionVoz()) {
+      btnVoz.title = 'Este navegador no soporta grabación de audio.';
+    } else if (estadoApp.microfonoBloqueado) {
+      btnVoz.title = 'Micrófono no disponible o sin permiso.';
+    } else {
+      btnVoz.title = 'Grabar nota de voz';
+    }
+  }
+
+  function limpiarAdjuntoPendiente() {
+    if (estadoApp.adjuntoPendiente && estadoApp.adjuntoPendiente.blobUrl) {
+      URL.revokeObjectURL(estadoApp.adjuntoPendiente.blobUrl);
+    }
+    estadoApp.adjuntoPendiente = null;
+    const previa = $('compositor-adjunto-previa');
+    const img = $('adjunto-previa-img');
+    const input = $('input-adjunto-chat');
+    if (previa) previa.hidden = true;
+    if (img) {
+      img.hidden = true;
+      img.removeAttribute('src');
+    }
+    if (input) input.value = '';
+    actualizarEstadoCompositor();
+  }
+
+  function seleccionarAdjuntoChat(file) {
+    if (!file) return;
+    limpiarAdjuntoPendiente();
+    mostrarAviso('compositor-aviso', '');
+
+    const ext = extensionArchivo(file.name || '');
+    const esImagen = (file.type && file.type.startsWith('image/')) || EXT_IMAGEN.has(ext);
+    const blobUrl = esImagen ? URL.createObjectURL(file) : null;
+    estadoApp.adjuntoPendiente = { file, blobUrl, esImagen };
+
+    const img = $('adjunto-previa-img');
+    if (esImagen && blobUrl) {
+      img.src = blobUrl;
+      img.hidden = false;
+    } else {
+      img.hidden = true;
+      img.removeAttribute('src');
+    }
+    $('adjunto-previa-nombre').textContent = visibleTexto(file.name || 'archivo');
+    $('adjunto-previa-tamano').textContent = formatearBytes(file.size);
+    $('compositor-adjunto-previa').hidden = false;
+
+    actualizarEstadoCompositor();
+    $('compositor-texto').focus();
+  }
+
+  async function abrirChat(chatObj) {
+    const anterior = estadoApp.chatActivo;
+    const cambio = !anterior || anterior.chat !== chatObj.chat;
+
+    if (anterior && cambio) {
+      const ta = $('compositor-texto');
+      if (ta) estadoApp.borradoresChat.set(anterior.chat, ta.value);
+    }
+
+    if (cambio) {
+      cancelarGrabacionVoz();
+      limpiarAdjuntoPendiente();
+      mostrarAviso('compositor-aviso', '');
+      revocarCacheMedia(estadoApp.cacheMediaChat);
+      revocarCacheMedia(estadoApp.cacheMediaEnvios);
+      estadoApp.firmaMensajesChat = '';
+      estadoApp.enviosChat = [];
+    }
+
+    estadoApp.chatActivo = chatObj;
+    $('chats-layout').classList.add('mostrando-hilo');
+    $('hilo-vacio').hidden = true;
+    $('hilo-activo').hidden = false;
+
+    if (cambio) {
+      const ta = $('compositor-texto');
+      if (ta) {
+        ta.value = estadoApp.borradoresChat.get(chatObj.chat) || '';
+        ajustarFilasCompositor();
+      }
+    }
+
+    actualizarCabeceraHilo(chatObj);
+    actualizarEstadoCompositor();
+    estadoApp.firmaListaChats = '';
+    renderizarListaChats();
+    await cargarConversacionActiva(chatObj, true);
+  }
+
+  async function abrirChatDesdeContacto(numero, nombre) {
+    const digitos = soloDigitos(numero);
+    if (digitos.length < 6) {
+      mostrarAviso('aviso-nuevo-chat', 'El número no es válido para abrir un chat.', 'alerta');
+      return;
+    }
+    const existente = estadoApp.chats.find((c) => !esChatGrupo(c) && obtenerNumeroChat(c) === digitos);
+    const destino = existente || {
+      chat: `${digitos}@s.whatsapp.net`,
+      nombre: nombre || null,
+      numero: digitos,
+      enviable: true,
+      total: 0,
+      ultimo: null,
+      noLeidosAprox: 0,
+    };
+    const dlg = $('dialogo-nuevo-chat');
+    if (dlg && dlg.open) dlg.close();
+    await abrirChat(destino);
+    const ta = $('compositor-texto');
+    if (ta && !ta.disabled) ta.focus();
+  }
+
+  function renderizarMediaContenido(cont, clase, blobUrl, etiquetaVisible, nombreDescarga, opciones) {
+    cont.replaceChildren();
+    if (!blobUrl) {
+      cont.appendChild(el('span', {
+        class: 'texto-tenue',
+        text: `Adjunto no disponible (${etiquetaVisible})`,
+      }));
+      return;
+    }
+
+    const opts = opciones || {};
+    if (clase === 'sticker') {
+      const img = el('img', {
+        class: 'media-sticker',
+        src: blobUrl,
+        alt: 'Sticker',
+        loading: 'lazy',
+      });
+      cont.appendChild(el('button', {
+        type: 'button',
+        class: 'media-sticker-btn',
+        'aria-label': 'Ampliar sticker',
+        onClick: () => abrirVisorImagen(blobUrl, 'Sticker'),
+      }, img));
+    } else if (clase === 'imagen') {
+      const img = el('img', {
+        class: 'media-miniatura',
+        src: blobUrl,
+        alt: etiquetaVisible,
+        loading: 'lazy',
+      });
+      cont.appendChild(el('button', {
+        type: 'button',
+        class: 'media-miniatura-btn',
+        'aria-label': 'Ampliar imagen ' + etiquetaVisible,
+        onClick: () => abrirVisorImagen(blobUrl, etiquetaVisible),
+      }, img));
+    } else if (clase === 'video') {
+      cont.appendChild(el('video', {
+        class: 'media-video',
+        controls: true,
+        preload: 'metadata',
+        src: blobUrl,
+      }));
+      cont.appendChild(el('a', {
+        class: 'media-doc media-doc-secundario',
+        href: blobUrl,
+        download: nombreDescarga,
+        text: 'Descargar: ' + etiquetaVisible,
+      }));
+    } else if (clase === 'audio') {
+      if (opts.esVoz || opts.segundos) {
+        const partes = [opts.esVoz ? 'Nota de voz' : 'Audio'];
+        if (opts.segundos) partes.push(formatearDuracion(opts.segundos));
+        cont.appendChild(el('span', { class: 'media-audio-etiqueta', text: partes.join(' · ') }));
+      }
+      cont.appendChild(el('audio', {
+        class: 'media-audio',
+        controls: true,
+        preload: 'metadata',
+        src: blobUrl,
+      }));
+    } else {
+      cont.appendChild(el('a', {
+        class: 'media-doc',
+        href: blobUrl,
+        download: nombreDescarga,
+        text: 'Descargar: ' + etiquetaVisible,
+      }));
+    }
+  }
+
+  function crearBloqueMediaMensaje(m, cacheMap) {
+    const cont = el('div', { class: 'media-bloque' });
+    const base = nombreArchivoMedia(m.media);
+    if (!base) return cont;
+
+    const clase = clasificarMedia(m.type, base);
+    const nombreDescarga = m.mediaNombre || base;
+    const etiquetaVisible = visibleTexto(nombreDescarga);
+    const opciones = {
+      esVoz: Boolean(m.ptt || m.type === 'ptt'),
+      segundos: Number(m.seconds || m.duracion || 0) || 0,
+    };
+
+    if (cacheMap.has(base)) {
+      renderizarMediaContenido(cont, clase, cacheMap.get(base), etiquetaVisible, nombreDescarga, opciones);
+      return cont;
+    }
+
+    cont.appendChild(el('span', { class: 'texto-tenue', text: 'Cargando adjunto…' }));
+    obtenerBlobMedia(base, cacheMap).then((blobUrl) => {
+      if (!cont.isConnected) return;
+      renderizarMediaContenido(cont, clase, blobUrl, etiquetaVisible, nombreDescarga, opciones);
+    });
+    return cont;
+  }
+
+  function crearBloqueMediaEnvio(envio) {
+    const cont = el('div', { class: 'media-bloque' });
+    const esAudio = Boolean(envio.audio);
+    const nombreDescarga = envio.fileName || (esAudio ? 'nota-voz.ogg' : 'adjunto');
+    const etiquetaVisible = visibleTexto(nombreDescarga);
+    const clase = esAudio ? 'audio' : clasificarMedia('', nombreDescarga);
+    const opciones = { esVoz: esAudio && envio.ptt, segundos: envio.seconds };
+
+    if (!envio.id) {
+      cont.appendChild(el('span', {
+        class: 'burbuja-etiqueta-tipo',
+        text: esAudio ? `Nota de voz${envio.seconds ? ' · ' + formatearDuracion(envio.seconds) : ''}` : `Adjunto: ${etiquetaVisible}`,
+      }));
+      return cont;
+    }
+
+    const clave = 'envio:' + envio.id;
+    const rutaAdjunto = '/api/bandeja/' + encodeURIComponent(envio.id) + '/adjunto';
+
+    if (estadoApp.cacheMediaEnvios.has(clave)) {
+      renderizarMediaContenido(cont, clase, estadoApp.cacheMediaEnvios.get(clave), etiquetaVisible, nombreDescarga, opciones);
+      return cont;
+    }
+
+    cont.appendChild(el('span', {
+      class: 'texto-tenue',
+      text: esAudio
+        ? `Nota de voz${envio.seconds ? ' · ' + formatearDuracion(envio.seconds) : ''}`
+        : `Adjunto: ${etiquetaVisible}`,
+    }));
+
+    obtenerBlobMedia(clave, estadoApp.cacheMediaEnvios, rutaAdjunto).then((blobUrl) => {
+      if (!cont.isConnected || !blobUrl) return;
+      renderizarMediaContenido(cont, clase, blobUrl, etiquetaVisible, nombreDescarga, opciones);
+    });
+    return cont;
+  }
+
+  function crearEstadoEnvioNodo(envio) {
+    const est = envio.estado;
+    if (est === 'pendiente') {
+      return el('span', {
+        class: 'burbuja-estado burbuja-estado-pendiente',
+        'data-estado-envio': 'pendiente',
+        text: 'Pendiente de aprobación',
+      });
+    }
+    if (est === 'en_cola') {
+      return el('span', {
+        class: 'burbuja-estado burbuja-estado-en_cola',
+        'data-estado-envio': 'en_cola',
+        text: 'En cola',
+      });
+    }
+    if (est === 'error') {
+      return el('span', {
+        class: 'burbuja-estado burbuja-estado-error',
+        'data-estado-envio': 'error',
+        text: 'Error al enviar',
+      });
+    }
+    if (est === 'rechazado') {
+      return el('span', {
+        class: 'burbuja-estado burbuja-estado-rechazado',
+        'data-estado-envio': 'rechazado',
+        text: 'Rechazado',
+      });
+    }
+    const cod = Number(envio.resultado && envio.resultado.estado);
+    if (cod === 4) {
+      return el('span', {
+        class: 'burbuja-estado burbuja-estado-leido',
+        'data-estado-envio': 'enviado',
+        text: '✓✓ Leído',
+      });
+    }
+    if (cod === 3) {
+      return el('span', {
+        class: 'burbuja-estado burbuja-estado-enviado',
+        'data-estado-envio': 'enviado',
+        text: '✓✓ Entregado',
+      });
+    }
+    return el('span', {
+      class: 'burbuja-estado burbuja-estado-enviado',
+      'data-estado-envio': 'enviado',
+      text: '✓ Enviado',
+    });
+  }
+
+  function etiquetaMotorTranscripcion(motor) {
+    const id = String(motor || '').toLowerCase();
+    if (id === 'apple') return 'Apple';
+    if (id === 'whisper') return 'whisper';
+    if (id === 'comando') return 'comando';
+    return visibleTexto(motor || 'motor local');
+  }
+
+  function mensajeErrorTranscripcion(err) {
+    const datos = err && err.datos;
+    const codigo = String((datos && datos.error) || (err && err.codigo) || (err && err.message) || '');
+    if (codigo === 'transcripcion_sin_motor') {
+      return 'No hay motor disponible: descarga un modelo en Ajustes.';
+    }
+    if (codigo === 'ffmpeg_no_disponible') {
+      return 'Falta ffmpeg para convertir el audio.';
+    }
+    if (codigo === 'transcripcion_apagada') {
+      return 'La transcripción está desactivada. Actívala en Ajustes.';
+    }
+    if (codigo === 'archivo_no_existe') {
+      return 'No se encontró el archivo de audio local.';
+    }
+    if (codigo === 'cola_llena') {
+      return 'Hay demasiadas transcripciones en espera. Prueba en un momento.';
+    }
+    return codigo
+      ? 'No se pudo transcribir: ' + visibleTexto(codigo)
+      : 'No se pudo transcribir el audio.';
+  }
+
+  function estaActivaTranscripcion() {
+    if (estadoApp.transcripcionEstado) {
+      return Boolean(estadoApp.transcripcionEstado.activa);
+    }
+    const cfg = estadoApp.configActual && estadoApp.configActual.transcripcion;
+    return Boolean(cfg && cfg.activa);
+  }
+
+  function renderizarBloqueTranscripcion(cont, base, datos) {
+    cont.replaceChildren();
+
+    if (datos && datos.estado === 'transcribiendo') {
+      cont.appendChild(el('span', {
+        class: 'transcripcion-procesando',
+        role: 'status',
+        text: 'Transcribiendo…',
+      }));
+      return;
+    }
+
+    if (datos && datos.estado === 'error') {
+      cont.appendChild(el('p', {
+        class: 'transcripcion-error',
+        role: 'alert',
+        text: datos.mensaje,
+      }));
+      return;
+    }
+
+    if (datos && Object.prototype.hasOwnProperty.call(datos, 'texto')) {
+      cont.appendChild(el('p', {
+        class: 'transcripcion-texto',
+        text: visibleTexto(datos.texto, true),
+      }));
+      cont.appendChild(el('span', {
+        class: 'transcripcion-motor',
+        text: etiquetaMotorTranscripcion(datos.motor),
+      }));
+      return;
+    }
+
+    if (!estaActivaTranscripcion()) return;
+
+    cont.appendChild(el('button', {
+      type: 'button',
+      class: 'btn btn-peq btn-secundario btn-transcribir',
+      onClick: async () => {
+        const cargando = { estado: 'transcribiendo' };
+        estadoApp.transcripcionesChat.set(base, cargando);
+        renderizarBloqueTranscripcion(cont, base, cargando);
+        try {
+          const respuesta = await api('/api/transcribir', {
+            method: 'POST',
+            body: { media: base },
+          });
+          const resultado = {
+            texto: respuesta && respuesta.texto != null ? String(respuesta.texto) : '',
+            motor: respuesta && respuesta.motor ? String(respuesta.motor) : '',
+          };
+          estadoApp.transcripcionesChat.set(base, resultado);
+          if (cont.isConnected) renderizarBloqueTranscripcion(cont, base, resultado);
+        } catch (err) {
+          if (err.tipo === 'auth') return;
+          const fallo = { estado: 'error', mensaje: mensajeErrorTranscripcion(err) };
+          estadoApp.transcripcionesChat.set(base, fallo);
+          if (cont.isConnected) renderizarBloqueTranscripcion(cont, base, fallo);
+        }
+      },
+      text: 'Transcribir',
+    }));
+  }
+
+  function crearBloqueTranscripcionMensaje(m) {
+    const base = nombreArchivoMedia(m.media);
+    if (!base || clasificarMedia(m.type, base) !== 'audio') return null;
+
+    let datos = null;
+    if (m.transcripcion && typeof m.transcripcion === 'object') {
+      datos = {
+        texto: m.transcripcion.texto != null ? String(m.transcripcion.texto) : '',
+        motor: m.transcripcion.motor ? String(m.transcripcion.motor) : '',
+      };
+      estadoApp.transcripcionesChat.delete(base);
+    } else if (estadoApp.transcripcionesChat.has(base)) {
+      datos = estadoApp.transcripcionesChat.get(base);
+    }
+    if (!datos && !estaActivaTranscripcion()) return null;
+
+    const cont = el('div', { class: 'transcripcion-bloque' });
+    renderizarBloqueTranscripcion(cont, base, datos);
+    return cont;
+  }
+
+  function crearBurbujaMensaje(m, esGrupo) {
+    const propia = Boolean(m.fromMe);
+    const burbuja = el('article', {
+      class: 'burbuja' + (propia ? ' burbuja-propia' : ''),
+      'data-tipo': m.type || '',
+    });
+
+    if (esGrupo && !propia) {
+      const autor = m.pushName || (m.numero ? '+' + m.numero : '') || formatearCuenta(m.from);
+      if (autor) {
+        burbuja.appendChild(el('span', { class: 'burbuja-remitente', text: visibleTexto(autor) }));
+      }
+    }
+
+    if (m.media) {
+      burbuja.appendChild(crearBloqueMediaMensaje(m, estadoApp.cacheMediaChat));
+    }
+
+    if (m.mediaError) {
+      burbuja.appendChild(el('p', {
+        class: 'texto-tenue',
+        text: 'No se pudo descargar el adjunto: ' + visibleTexto(m.mediaError),
+      }));
+    }
+
+    if (m.text) {
+      burbuja.appendChild(el('p', { class: 'burbuja-texto', text: visibleTexto(m.text, true) }));
+    } else if (!m.media && !m.mediaError) {
+      const tipoLegible = ETIQUETAS_TIPO[m.type] || visibleTexto(m.type || 'Mensaje');
+      burbuja.appendChild(el('span', { class: 'burbuja-etiqueta-tipo', text: `[${tipoLegible}]` }));
+    }
+
+    const bloqueTranscripcion = crearBloqueTranscripcionMensaje(m);
+    if (bloqueTranscripcion) burbuja.appendChild(bloqueTranscripcion);
+
+    burbuja.appendChild(el('div', { class: 'burbuja-pie' },
+      el('time', {
+        class: 'burbuja-hora',
+        datetime: m.ts || '',
+        text: formatearHora(m.ts),
+      })
+    ));
+
+    return burbuja;
+  }
+
+  function crearBurbujaEnvio(envio) {
+    const esError = envio.estado === 'error';
+    const burbuja = el('article', {
+      class: 'burbuja burbuja-propia burbuja-envio' + (esError ? ' burbuja-envio-error' : ''),
+      'data-envio-id': envio.id || '',
+    });
+
+    if (envio.media || envio.audio) {
+      burbuja.appendChild(crearBloqueMediaEnvio(envio));
+    }
+
+    if (envio.text) {
+      burbuja.appendChild(el('p', { class: 'burbuja-texto', text: visibleTexto(envio.text, true) }));
+    } else if (!envio.media && !envio.audio) {
+      burbuja.appendChild(el('span', { class: 'burbuja-etiqueta-tipo', text: '[Mensaje]' }));
+    }
+
+    if (esError && envio.error) {
+      const detalle = envio.error === 'audio_no_convertido'
+        ? 'No se pudo convertir el audio (requiere ffmpeg).'
+        : visibleTexto(envio.error);
+      burbuja.appendChild(el('div', { class: 'burbuja-error-detalle', text: detalle }));
+    }
+
+    burbuja.appendChild(el('div', { class: 'burbuja-pie' },
+      crearEstadoEnvioNodo(envio),
+      el('time', {
+        class: 'burbuja-hora',
+        datetime: envio.creado || '',
+        text: formatearHora(envio.creado),
+      })
+    ));
+
+    return burbuja;
+  }
+
+  async function cargarConversacionActiva(chatObj, forzarScroll) {
+    if (!chatObj || !chatObj.chat) return;
+    const seq = ++estadoApp.seqHilo;
+    const numero = obtenerNumeroChat(chatObj);
+    const consultarEnvios = esChatEnviable(chatObj) && Boolean(numero);
+
+    try {
+      const promMensajes = api(`/api/mensajes?chat=${encodeURIComponent(chatObj.chat)}&limite=200`);
+      const promEnvios = consultarEnvios
+        ? api(`/api/chat/envios?to=${encodeURIComponent(numero)}`).catch((err) => {
+            if (err.tipo === 'auth') throw err;
+            return null;
+          })
+        : Promise.resolve([]);
+
+      const [datosMensajes, datosEnvios] = await Promise.all([promMensajes, promEnvios]);
+      if (seq !== estadoApp.seqHilo || !estadoApp.chatActivo || estadoApp.chatActivo.chat !== chatObj.chat) {
+        return;
+      }
+
+      const lista = Array.isArray(datosMensajes)
+        ? datosMensajes
+        : (datosMensajes && Array.isArray(datosMensajes.mensajes) ? datosMensajes.mensajes : []);
+
+      const ordenados = lista.slice().sort((a, b) => {
+        const ta = parsearFecha(a.ts);
+        const tb = parsearFecha(b.ts);
+        return (ta ? ta.getTime() : 0) - (tb ? tb.getTime() : 0);
+      });
+
+      const enviosServidor = datosEnvios !== null ? normalizarListaEnvios(datosEnvios) : null;
+      const porId = new Map();
+      if (enviosServidor) {
+        for (const e of enviosServidor) {
+          if (e.id) {
+            porId.set(e.id, e);
+            estadoApp.enviosLocales.delete(e.id);
+          }
+        }
+      }
+      const ahora = Date.now();
+      for (const [id, local] of estadoApp.enviosLocales.entries()) {
+        if (local.to !== numero) continue;
+        if (porId.has(id)) {
+          estadoApp.enviosLocales.delete(id);
+          continue;
+        }
+        const edad = ahora - (local._creadoMs || 0);
+        if (enviosServidor && edad > 12000) {
+          estadoApp.enviosLocales.delete(id);
+          continue;
+        }
+        porId.set(id, local);
+      }
+
+      const usadosEco = new Set();
+      const enviosVisibles = [...porId.values()].filter((e) => !envioTieneEco(e, ordenados, usadosEco));
+      estadoApp.enviosChat = enviosVisibles;
+
+      const ultimo = ordenados[ordenados.length - 1];
+      const firmaEnvios = enviosVisibles
+        .map((e) => `${e.id}:${e.estado}:${e.error}:${e.resultado && e.resultado.estado || ''}`)
+        .sort()
+        .join(',');
+      const firma = `${chatObj.chat}|${ordenados.length}|${ultimo ? (ultimo.id || ultimo._id || ultimo.ts || '') : ''}|${firmaEnvios}`;
+      if (!forzarScroll && firma === estadoApp.firmaMensajesChat) {
+        return;
+      }
+      estadoApp.firmaMensajesChat = firma;
+
+      const cont = $('hilo-mensajes');
+      const estabaAlFinal = forzarScroll || (cont.scrollHeight - cont.scrollTop - cont.clientHeight < 80);
+      const scrollPrevio = cont.scrollTop;
+
+      cont.replaceChildren();
+
+      const elementos = [];
+      for (const m of ordenados) {
+        const d = parsearFecha(m.ts);
+        elementos.push({ tipo: 'mensaje', ts: d ? d.getTime() : 0, valor: m });
+      }
+      for (const e of enviosVisibles) {
+        const d = parsearFecha(e.creado);
+        elementos.push({ tipo: 'envio', ts: d ? d.getTime() : Date.now(), valor: e });
+      }
+      elementos.sort((a, b) => a.ts - b.ts);
+
+      if (!elementos.length) {
+        cont.appendChild(el('p', { class: 'estado-vacio-linea', text: 'No hay mensajes en este chat todavía.' }));
+        return;
+      }
+
+      const esGrupo = esChatGrupo(chatObj);
+      let diaAnterior = '';
+
+      for (const item of elementos) {
+        const fechaRaw = item.tipo === 'mensaje' ? item.valor.ts : item.valor.creado;
+        const dia = etiquetaDia(fechaRaw);
+        if (dia && dia !== diaAnterior) {
+          diaAnterior = dia;
+          cont.appendChild(el('div', { class: 'separador-fecha', text: dia }));
+        }
+        if (item.tipo === 'mensaje') {
+          cont.appendChild(crearBurbujaMensaje(item.valor, esGrupo));
+        } else {
+          cont.appendChild(crearBurbujaEnvio(item.valor));
+        }
+      }
+
+      if (estabaAlFinal) {
+        cont.scrollTop = cont.scrollHeight;
+      } else {
+        cont.scrollTop = scrollPrevio;
+      }
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      if (forzarScroll && err.tipo !== 'red') {
+        mostrarAviso('aviso-chats', 'No se pudieron cargar los mensajes: ' + visibleTexto(err.message), 'error');
+      }
+    }
+  }
+
+  function registrarEnvioOptimista(chatObj, respuesta, datos) {
+    if (!respuesta || !respuesta.id) return;
+    const numero = obtenerNumeroChat(chatObj);
+    const local = normalizarEnvio({
+      id: respuesta.id,
+      to: numero,
+      text: datos.text || '',
+      media: datos.tipo === 'archivo' ? (datos.fileName || 'adjunto') : '',
+      audio: datos.tipo === 'voz' ? (datos.fileName || 'nota-voz.ogg') : '',
+      ptt: datos.tipo === 'voz',
+      fileName: datos.fileName || '',
+      seconds: datos.seconds || 0,
+      creado: new Date().toISOString(),
+      estado: respuesta.estado || 'en_cola',
+    });
+    local._creadoMs = Date.now();
+    estadoApp.enviosLocales.set(local.id, local);
+  }
+
+  async function enviarDesdeCompositor() {
+    const chatObj = estadoApp.chatActivo;
+    if (!chatObj || !esChatEnviable(chatObj) || estadoApp.enviandoChat || estadoApp.grabacion) return;
+    const numero = obtenerNumeroChat(chatObj);
+    if (!numero) return;
+
+    const ta = $('compositor-texto');
+    const texto = (ta.value || '').trim();
+    const adj = estadoApp.adjuntoPendiente;
+    if (!texto && !adj) return;
+
+    mostrarAviso('compositor-aviso', '');
+    estadoApp.enviandoChat = true;
+    actualizarEstadoCompositor();
+
+    try {
+      let resp;
+      if (adj) {
+        const params = new URLSearchParams({
+          to: numero,
+          tipo: 'archivo',
+          nombre: adj.file.name || 'archivo',
+        });
+        if (texto) params.set('texto', texto);
+        resp = await api('/api/chat/enviar?' + params.toString(), {
+          method: 'POST',
+          rawBody: adj.file,
+          contentType: 'application/octet-stream',
+        });
+        registrarEnvioOptimista(chatObj, resp, {
+          tipo: 'archivo',
+          text: texto,
+          fileName: adj.file.name || 'archivo',
+        });
+      } else {
+        resp = await api('/api/chat/enviar', {
+          method: 'POST',
+          body: { to: numero, text: texto },
+        });
+        registrarEnvioOptimista(chatObj, resp, { tipo: 'texto', text: texto });
+      }
+
+      ta.value = '';
+      ajustarFilasCompositor();
+      estadoApp.borradoresChat.delete(chatObj.chat);
+      limpiarAdjuntoPendiente();
+
+      if (resp && resp.estado === 'pendiente') {
+        mostrarToast('Mensaje guardado en la Bandeja (pendiente de aprobación).');
+        cargarBandeja(true);
+      }
+
+      estadoApp.firmaMensajesChat = '';
+      await cargarConversacionActiva(chatObj, true);
+      cargarChats(false);
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      mostrarAviso('compositor-aviso', mensajeErrorEnvio(err), 'error');
+    } finally {
+      estadoApp.enviandoChat = false;
+      actualizarEstadoCompositor();
+      if (estadoApp.chatActivo && esChatEnviable(estadoApp.chatActivo)) {
+        $('compositor-texto').focus();
+      }
+    }
+  }
+
+  function elegirMimeGrabacion() {
+    if (typeof window.MediaRecorder !== 'function' || typeof window.MediaRecorder.isTypeSupported !== 'function') {
+      return '';
+    }
+    const candidatos = [
+      'audio/ogg;codecs=opus',
+      'audio/ogg',
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/mp4',
+    ];
+    for (const mime of candidatos) {
+      if (window.MediaRecorder.isTypeSupported(mime)) return mime;
+    }
+    return '';
+  }
+
+  function nombreArchivoVoz(mime) {
+    const m = String(mime || '').toLowerCase();
+    if (m.includes('ogg')) return 'nota-voz.ogg';
+    if (m.includes('mp4') || m.includes('m4a')) return 'nota-voz.m4a';
+    if (m.includes('wav')) return 'nota-voz.wav';
+    if (m.includes('mpeg') || m.includes('mp3')) return 'nota-voz.mp3';
+    return 'nota-voz.webm';
+  }
+
+  function liberarRecursosGrabacion(grab) {
+    if (!grab) return;
+    if (grab.timerId) {
+      window.clearInterval(grab.timerId);
+      grab.timerId = null;
+    }
+    if (grab.stream) {
+      for (const pista of grab.stream.getTracks()) {
+        try { pista.stop(); } catch (_) {}
+      }
+      grab.stream = null;
+    }
+  }
+
+  function cancelarGrabacionVoz() {
+    const grab = estadoApp.grabacion;
+    if (!grab) return;
+    grab.envioSolicitado = false;
+    estadoApp.grabacion = null;
+    try {
+      if (grab.recorder && grab.recorder.state !== 'inactive') {
+        grab.recorder.stop();
+      }
+    } catch (_) {}
+    liberarRecursosGrabacion(grab);
+    actualizarEstadoCompositor();
+  }
+
+  async function enviarVozChat(chatObj, blob, nombreArchivo, segundos) {
+    const numero = obtenerNumeroChat(chatObj);
+    if (!numero) return;
+    mostrarAviso('compositor-aviso', '');
+    estadoApp.enviandoChat = true;
+    actualizarEstadoCompositor();
+
+    try {
+      const params = new URLSearchParams({
+        to: numero,
+        tipo: 'voz',
+        nombre: nombreArchivo,
+        segundos: String(segundos),
+      });
+      const resp = await api('/api/chat/enviar?' + params.toString(), {
+        method: 'POST',
+        rawBody: blob,
+        contentType: 'application/octet-stream',
+      });
+      registrarEnvioOptimista(chatObj, resp, {
+        tipo: 'voz',
+        fileName: nombreArchivo,
+        seconds: segundos,
+      });
+      if (resp && resp.estado === 'pendiente') {
+        mostrarToast('Nota de voz guardada en la Bandeja (pendiente de aprobación).');
+        cargarBandeja(true);
+      }
+      estadoApp.firmaMensajesChat = '';
+      if (estadoApp.chatActivo && estadoApp.chatActivo.chat === chatObj.chat) {
+        await cargarConversacionActiva(chatObj, true);
+      }
+      cargarChats(false);
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      mostrarAviso('compositor-aviso', mensajeErrorEnvio(err), 'error');
+    } finally {
+      estadoApp.enviandoChat = false;
+      actualizarEstadoCompositor();
+    }
+  }
+
+  function enviarGrabacionVoz() {
+    const grab = estadoApp.grabacion;
+    if (!grab) return;
+    grab.envioSolicitado = true;
+    $('btn-enviar-voz').disabled = true;
+    $('btn-cancelar-voz').disabled = true;
+    try {
+      if (grab.recorder && grab.recorder.state !== 'inactive') {
+        grab.recorder.stop();
+      } else {
+        cancelarGrabacionVoz();
+      }
+    } catch (_) {
+      cancelarGrabacionVoz();
+      mostrarAviso('compositor-aviso', 'No se pudo finalizar la grabación de voz.', 'error');
+    }
+  }
+
+  async function iniciarGrabacionVoz() {
+    const chatObj = estadoApp.chatActivo;
+    if (!chatObj || !esChatEnviable(chatObj) || estadoApp.grabacion || estadoApp.enviandoChat) return;
+
+    if (!soportaGrabacionVoz()) {
+      estadoApp.microfonoBloqueado = true;
+      mostrarAviso('compositor-aviso', 'Este navegador no soporta la grabación de notas de voz.', 'alerta');
+      actualizarEstadoCompositor();
+      return;
+    }
+
+    mostrarAviso('compositor-aviso', '');
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      estadoApp.microfonoBloqueado = true;
+      const nombreErr = err && err.name ? String(err.name) : '';
+      let aviso = 'No hay micrófono disponible o se denegó el permiso para grabar.';
+      if (nombreErr === 'NotAllowedError' || nombreErr === 'PermissionDeniedError') {
+        aviso = 'Permiso de micrófono denegado. No se pueden grabar notas de voz.';
+      } else if (nombreErr === 'NotFoundError' || nombreErr === 'DevicesNotFoundError') {
+        aviso = 'No se detectó ningún micrófono disponible en este equipo.';
+      }
+      mostrarAviso('compositor-aviso', aviso, 'alerta');
+      actualizarEstadoCompositor();
+      return;
+    }
+
+    const mimeElegido = elegirMimeGrabacion();
+    let recorder;
+    try {
+      recorder = mimeElegido ? new window.MediaRecorder(stream, { mimeType: mimeElegido }) : new window.MediaRecorder(stream);
+    } catch (_) {
+      for (const pista of stream.getTracks()) {
+        try { pista.stop(); } catch (_) {}
+      }
+      estadoApp.microfonoBloqueado = true;
+      mostrarAviso('compositor-aviso', 'No se pudo iniciar la grabadora de audio en este navegador.', 'alerta');
+      actualizarEstadoCompositor();
+      return;
+    }
+
+    const grab = {
+      recorder,
+      stream,
+      chunks: [],
+      inicioMs: Date.now(),
+      timerId: null,
+      mimeType: recorder.mimeType || mimeElegido || 'audio/webm',
+      chatObjetivo: chatObj,
+      // Solo el clic en «Enviar voz» envía: un stop por error, fin de pista o
+      // cancelación descarta la grabación.
+      envioSolicitado: false,
+      fallo: false,
+    };
+
+    recorder.addEventListener('dataavailable', (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        grab.chunks.push(ev.data);
+      }
+    });
+
+    recorder.addEventListener('error', () => {
+      grab.fallo = true;
+      liberarRecursosGrabacion(grab);
+      if (estadoApp.grabacion === grab) estadoApp.grabacion = null;
+      mostrarAviso('compositor-aviso', 'Ocurrió un error al grabar la nota de voz.', 'error');
+      actualizarEstadoCompositor();
+    });
+
+    recorder.addEventListener('stop', () => {
+      liberarRecursosGrabacion(grab);
+      if (estadoApp.grabacion === grab) estadoApp.grabacion = null;
+      $('btn-enviar-voz').disabled = false;
+      $('btn-cancelar-voz').disabled = false;
+      actualizarEstadoCompositor();
+
+      if (!grab.envioSolicitado || grab.fallo) return;
+      const mimeReal = (grab.chunks[0] && grab.chunks[0].type) || grab.mimeType || 'audio/webm';
+      const blob = new Blob(grab.chunks, { type: mimeReal });
+      if (!blob.size) {
+        mostrarAviso('compositor-aviso', 'La grabación de voz está vacía.', 'alerta');
+        return;
+      }
+      const segundos = Math.max(1, Math.round((Date.now() - grab.inicioMs) / 1000));
+      enviarVozChat(grab.chatObjetivo, blob, nombreArchivoVoz(mimeReal), segundos);
+    });
+
+    estadoApp.grabacion = grab;
+    $('grabacion-tiempo').textContent = '0:00';
+    $('btn-enviar-voz').disabled = false;
+    $('btn-cancelar-voz').disabled = false;
+    grab.timerId = window.setInterval(() => {
+      const segs = Math.floor((Date.now() - grab.inicioMs) / 1000);
+      $('grabacion-tiempo').textContent = formatearDuracion(segs);
+    }, 500);
+
+    recorder.start(250);
+    actualizarEstadoCompositor();
+  }
+
+  function renderizarListaNuevoChat(lista, consulta) {
+    const cont = $('lista-nuevo-chat');
+    cont.replaceChildren();
+
+    const digitosConsulta = soloDigitos(consulta);
+    let hayCoincidenciaExacta = false;
+
+    for (const c of lista) {
+      const num = soloDigitos(c.numero);
+      if (num.length < 6) continue;
+      if (digitosConsulta && num === digitosConsulta) hayCoincidenciaExacta = true;
+      const nombreVisible = visibleTexto(c.nombre || formatearCuenta(num));
+      const subPartes = ['+' + num];
+      if (c.nota) subPartes.push(visibleTexto(c.nota));
+
+      cont.appendChild(el('button', {
+        type: 'button',
+        class: 'nuevo-chat-item',
+        role: 'listitem',
+        'data-numero': num,
+        onClick: () => abrirChatDesdeContacto(num, c.nombre || null),
+      },
+        el('div', { class: 'nuevo-chat-item-datos' },
+          el('span', { class: 'nuevo-chat-item-nombre', text: nombreVisible }),
+          el('span', { class: 'nuevo-chat-item-sub', text: subPartes.join(' · ') })
+        ),
+        el('span', { class: 'texto-tenue', text: 'Abrir →' })
+      ));
+    }
+
+    if (digitosConsulta.length >= 6 && digitosConsulta.length <= 20 && !hayCoincidenciaExacta) {
+      cont.appendChild(el('button', {
+        type: 'button',
+        class: 'nuevo-chat-item',
+        role: 'listitem',
+        'data-numero': digitosConsulta,
+        onClick: () => abrirChatDesdeContacto(digitosConsulta, null),
+      },
+        el('div', { class: 'nuevo-chat-item-datos' },
+          el('span', { class: 'nuevo-chat-item-nombre', text: 'Abrir chat con +' + digitosConsulta }),
+          el('span', { class: 'nuevo-chat-item-sub', text: 'Número ingresado manualmente' })
+        ),
+        el('span', { class: 'texto-tenue', text: 'Abrir →' })
+      ));
+    }
+
+    if (!cont.childElementCount) {
+      cont.appendChild(el('p', {
+        class: 'estado-vacio-linea',
+        text: consulta ? 'No se encontraron contactos. También puedes escribir un número completo con código de país.' : 'No hay contactos en la libreta todavía.',
+      }));
+    }
+  }
+
+  async function buscarContactosNuevoChat(consulta) {
+    try {
+      const datos = await api('/api/contactos?q=' + encodeURIComponent(consulta || ''));
+      mostrarAviso('aviso-nuevo-chat', '');
+      const lista = Array.isArray(datos)
+        ? datos
+        : (datos && (datos.contactos || datos.resultados || datos.items)) || [];
+      renderizarListaNuevoChat(Array.isArray(lista) ? lista : [], consulta);
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      mostrarAviso('aviso-nuevo-chat', 'No se pudieron consultar los contactos: ' + visibleTexto(err.message), 'error');
+      renderizarListaNuevoChat([], consulta);
+    }
+  }
+
+  function abrirDialogoNuevoChat() {
+    const dlg = $('dialogo-nuevo-chat');
+    const input = $('input-nuevo-chat');
+    mostrarAviso('aviso-nuevo-chat', '');
+    input.value = '';
+    $('lista-nuevo-chat').replaceChildren(el('p', { class: 'estado-vacio-linea', text: 'Cargando contactos…' }));
+    dlg.showModal();
+    input.focus();
+    buscarContactosNuevoChat('');
+  }
+
+  function abrirVisorImagen(blobUrl, nombre) {
+    const dlg = $('dialogo-imagen');
+    $('dialogo-imagen-nombre').textContent = visibleTexto(nombre || 'Imagen');
+    $('dialogo-imagen-el').src = blobUrl;
+    dlg.showModal();
+  }
+
+  /* ------------------------------------------------------------------ *
+   * 4. Bandeja (pendientes, salida, enviados, rechazados)
+   * ------------------------------------------------------------------ */
+
+  function normalizarTrabajo(item) {
+    if (!item || typeof item !== 'object') return { trabajo: {}, resultado: null };
+    if (item.trabajo && typeof item.trabajo === 'object') {
+      return { trabajo: item.trabajo, resultado: item.resultado || null };
+    }
+    const resultado =
+      item.resultado && typeof item.resultado === 'object'
+        ? item.resultado
+        : (item.success !== undefined || item.estado !== undefined || item.error !== undefined
+            ? { success: item.success, estado: item.estado, error: item.error, ts: item.ts }
+            : null);
+    return { trabajo: item, resultado };
+  }
+
+  function actualizarBadgePendientes(cantidad) {
+    const badge = $('badge-pendientes');
+    if (cantidad > 0) {
+      badge.textContent = String(cantidad);
+      badge.hidden = false;
+    } else {
+      badge.textContent = '0';
+      badge.hidden = true;
+    }
+  }
+
+  function crearVistaPreviaAdjuntoBandeja(t) {
+    const cont = el('div', { class: 'media-bloque' });
+    const rutaMedia = t.media || '';
+    const rutaAudio = t.audio || '';
+    const rutaAdjunto = '/api/bandeja/' + encodeURIComponent(t.id) + '/adjunto';
+    const origen = t.archivoOriginal || rutaMedia || rutaAudio;
+    if (origen) cont.appendChild(el('span', { class: 'texto-tenue', text: 'Archivo de origen: ' + visibleTexto(origen) }));
+
+    if (rutaAudio) {
+      const baseAudio = t.fileName || nombreArchivoMedia(rutaAudio);
+      const etiqueta = (t.ptt ? 'Nota de voz' : 'Audio') + (t.seconds ? ` (${t.seconds} s)` : '') + (baseAudio ? `: ${baseAudio}` : '');
+      cont.appendChild(el('span', { class: 'texto-secundario', text: etiqueta }));
+      if (baseAudio) {
+        const slot = el('div', { class: 'texto-tenue', text: 'Cargando audio…' });
+        cont.appendChild(slot);
+        obtenerBlobMedia('trabajo:' + t.id, estadoApp.cacheMediaBandeja, rutaAdjunto).then((blobUrl) => {
+          if (!slot.isConnected) return;
+          slot.replaceChildren();
+          if (blobUrl) {
+            slot.appendChild(el('audio', {
+              class: 'media-audio',
+              controls: true,
+              preload: 'metadata',
+              src: blobUrl,
+            }));
+          } else {
+            slot.textContent = 'Archivo de audio local (sin vista previa web): ' + rutaAudio;
+          }
+        });
+      }
+    }
+
+    if (rutaMedia) {
+      const baseMedia = t.fileName || nombreArchivoMedia(rutaMedia);
+      const clase = clasificarMedia('', baseMedia);
+      cont.appendChild(el('span', { class: 'texto-secundario', text: 'Adjunto: ' + (baseMedia || rutaMedia) }));
+      if (baseMedia) {
+        const slot = el('div', { class: 'texto-tenue', text: 'Cargando vista previa…' });
+        cont.appendChild(slot);
+        obtenerBlobMedia('trabajo:' + t.id, estadoApp.cacheMediaBandeja, rutaAdjunto).then((blobUrl) => {
+          if (!slot.isConnected) return;
+          slot.replaceChildren();
+          if (!blobUrl) {
+            slot.textContent = 'Archivo local (sin vista previa web): ' + rutaMedia;
+            return;
+          }
+          if (clase === 'imagen') {
+            const img = el('img', { class: 'media-miniatura', src: blobUrl, alt: baseMedia });
+            slot.appendChild(el('button', {
+              type: 'button',
+              class: 'media-miniatura-btn',
+              'aria-label': 'Ampliar imagen adjunta ' + baseMedia,
+              onClick: () => abrirVisorImagen(blobUrl, baseMedia),
+            }, img));
+          } else if (clase === 'audio') {
+            slot.appendChild(el('audio', { class: 'media-audio', controls: true, src: blobUrl }));
+          } else {
+            slot.appendChild(el('a', {
+              class: 'media-doc',
+              href: blobUrl,
+              download: baseMedia,
+              text: 'Descargar adjunto: ' + baseMedia,
+            }));
+          }
+        });
+      }
+    }
+
+    return cont;
+  }
+
+  function crearIndicadorEntrega(res) {
+    if (!res) {
+      return el('span', { class: 'marca-entrega', text: 'Enviado' });
+    }
+    if (res.success === false || res.error) {
+      return el('span', { class: 'etiqueta etiqueta-error', text: 'Error en envío' });
+    }
+    const estado = Number(res.estado);
+    if (estado === 4) {
+      return el('span', { class: 'marca-entrega marca-leido', title: 'Leído por el destinatario' },
+        el('span', { 'aria-hidden': 'true', text: '✓✓' }),
+        el('span', { text: 'Leído' })
+      );
+    }
+    if (estado === 3) {
+      return el('span', { class: 'marca-entrega', title: 'Entregado al dispositivo' },
+        el('span', { 'aria-hidden': 'true', text: '✓✓' }),
+        el('span', { text: 'Entregado' })
+      );
+    }
+    if (estado === 2) {
+      return el('span', { class: 'marca-entrega', title: 'Recibido por el servidor de WhatsApp' },
+        el('span', { 'aria-hidden': 'true', text: '✓' }),
+        el('span', { text: 'Enviado' })
+      );
+    }
+    return el('span', { class: 'marca-entrega', text: 'Procesado' });
+  }
+
+  function renderizarBandeja() {
+    const b = estadoApp.bandeja;
+    $('cnt-pendientes').textContent = String(b.pendientes.length);
+    $('cnt-salida').textContent = String(b.salida.length);
+    $('cnt-enviados').textContent = String(b.enviados.length);
+    $('cnt-rechazados').textContent = String(b.rechazados.length);
+    actualizarBadgePendientes(b.pendientes.length);
+
+    for (const tab of document.querySelectorAll('.pestana[data-tab-bandeja]')) {
+      const activa = tab.getAttribute('data-tab-bandeja') === estadoApp.tabBandeja;
+      tab.setAttribute('aria-selected', activa ? 'true' : 'false');
+    }
+
+    const cont = $('lista-bandeja');
+    cont.replaceChildren();
+
+    const lista = b[estadoApp.tabBandeja] || [];
+    if (!lista.length) {
+      const mensajesVacios = {
+        pendientes: 'No hay mensajes pendientes de aprobación.',
+        salida: 'No hay mensajes en cola de salida.',
+        enviados: 'Aún no hay mensajes enviados desde la bandeja.',
+        rechazados: 'No hay mensajes rechazados.',
+      };
+      cont.appendChild(el('div', { class: 'tarjeta' },
+        el('p', { class: 'estado-vacio-linea', text: mensajesVacios[estadoApp.tabBandeja] || 'Sin elementos.' })
+      ));
+      return;
+    }
+
+    for (const rawItem of lista) {
+      const { trabajo: t, resultado: res } = normalizarTrabajo(rawItem);
+      const numero = formatearCuenta(t.to || (res && res.to) || '');
+      const nombre = visibleTexto(t.nombre || '');
+      const tituloDest = nombre ? `${nombre} (${numero})` : numero;
+
+      const meta = [];
+      if (t.creado) meta.push(formatearFechaHora(t.creado));
+      if (t.origen) meta.push('Origen: ' + t.origen);
+      if (t.id) meta.push('ID: ' + t.id);
+
+      const tarjeta = el('article', { class: 'tarjeta tarjeta-trabajo' },
+        el('div', { class: 'trabajo-cabecera' },
+          el('div', { class: 'trabajo-destinatario' },
+            el('strong', { text: tituloDest }),
+            el('div', { class: 'trabajo-meta', text: meta.join(' · ') })
+          ),
+          estadoApp.tabBandeja === 'enviados' ? crearIndicadorEntrega(res) : null,
+          estadoApp.tabBandeja === 'salida' ? el('span', { class: 'etiqueta etiqueta-alerta', text: 'Esperando envío…' }) : null,
+          estadoApp.tabBandeja === 'rechazados' ? el('span', { class: 'etiqueta', text: 'Rechazado' }) : null
+        )
+      );
+
+      if (t.text) {
+        tarjeta.appendChild(el('div', { class: 'trabajo-texto-caja', text: t.text }));
+      }
+
+      if (t.media || t.audio) {
+        tarjeta.appendChild(crearVistaPreviaAdjuntoBandeja(t));
+      }
+
+      if (estadoApp.tabBandeja === 'enviados' && res && (res.success === false || res.error)) {
+        tarjeta.appendChild(el('div', {
+          class: 'aviso aviso-error',
+          text: 'Error al enviar: ' + (res.error || 'Fallo desconocido'),
+        }));
+      }
+
+      if (estadoApp.tabBandeja === 'pendientes') {
+        tarjeta.appendChild(el('div', { class: 'trabajo-pie' },
+          el('span', { class: 'texto-tenue', text: 'Este mensaje no saldrá hasta que lo apruebes.' }),
+          el('div', { class: 'acciones-fila' },
+            el('button', {
+              type: 'button',
+              class: 'btn btn-peligro',
+              text: 'Rechazar',
+              onClick: () => rechazarTrabajo(t.id),
+            }),
+            el('button', {
+              type: 'button',
+              class: 'btn btn-primario',
+              text: 'Aprobar y enviar',
+              onClick: () => abrirConfirmacionAprobar(t),
+            })
+          )
+        ));
+      }
+
+      cont.appendChild(tarjeta);
+    }
+  }
+
+  function abrirConfirmacionAprobar(trabajo) {
+    estadoApp.trabajoPorConfirmar = trabajo;
+    const numero = formatearCuenta(trabajo.to);
+    const dest = $('confirmar-destinatario');
+    dest.replaceChildren();
+    if (trabajo.nombre) dest.append(el('bdi', { text: visibleTexto(trabajo.nombre) }), ' (');
+    dest.append(el('bdi', { dir: 'ltr', text: numero }));
+    if (trabajo.nombre) dest.append(')');
+
+    const textoWrap = $('confirmar-texto-wrap');
+    if (trabajo.text) {
+      $('confirmar-texto').textContent = visibleTexto(trabajo.text, true);
+      textoWrap.hidden = false;
+    } else {
+      textoWrap.hidden = true;
+    }
+
+    const adjWrap = $('confirmar-adjunto-wrap');
+    const adjPartes = [];
+    const origenAdj = visibleTexto(trabajo.archivoOriginal || trabajo.media || trabajo.audio);
+    const nombreAdj = visibleTexto(trabajo.fileName || nombreArchivoMedia(trabajo.media || trabajo.audio));
+    if (trabajo.media) adjPartes.push('Archivo: ' + nombreAdj + ' (origen: ' + origenAdj + ')');
+    if (trabajo.audio) adjPartes.push((trabajo.ptt ? 'Nota de voz: ' : 'Audio: ') + nombreAdj + ' (origen: ' + origenAdj + ')');
+    if (adjPartes.length) {
+      $('confirmar-adjunto').textContent = adjPartes.join(' · ');
+      adjWrap.hidden = false;
+    } else {
+      adjWrap.hidden = true;
+    }
+
+    $('dialogo-confirmar').showModal();
+  }
+
+  async function confirmarAprobarTrabajo() {
+    const t = estadoApp.trabajoPorConfirmar;
+    if (!t || !t.id) return;
+    const btn = $('btn-aceptar-confirmar');
+    btn.disabled = true;
+    try {
+      await api(`/api/bandeja/${encodeURIComponent(t.id)}/aprobar`, { method: 'POST', body: {} });
+      $('dialogo-confirmar').close();
+      estadoApp.trabajoPorConfirmar = null;
+      mostrarToast('Mensaje aprobado y pasado a la cola de envío.');
+      await cargarBandeja();
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      $('dialogo-confirmar').close();
+      mostrarAviso('aviso-bandeja', 'No se pudo aprobar el mensaje: ' + err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function rechazarTrabajo(id) {
+    if (!id) return;
+    try {
+      await api(`/api/bandeja/${encodeURIComponent(id)}/rechazar`, { method: 'POST', body: {} });
+      mostrarToast('Mensaje rechazado.');
+      await cargarBandeja();
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      mostrarAviso('aviso-bandeja', 'No se pudo rechazar el mensaje: ' + err.message, 'error');
+    }
+  }
+
+  async function cargarBandeja(silencioso) {
+    try {
+      const datos = await api('/api/bandeja');
+      if (!silencioso) mostrarAviso('aviso-bandeja', '');
+      estadoApp.bandeja = {
+        pendientes: Array.isArray(datos && datos.pendientes) ? datos.pendientes : [],
+        salida: Array.isArray(datos && datos.salida) ? datos.salida : [],
+        enviados: Array.isArray(datos && datos.enviados) ? datos.enviados : [],
+        rechazados: Array.isArray(datos && datos.rechazados) ? datos.rechazados : [],
+      };
+      actualizarBadgePendientes(estadoApp.bandeja.pendientes.length);
+      if (estadoApp.vista === 'bandeja') {
+        renderizarBandeja();
+      }
+    } catch (err) {
+      if (err.tipo === 'auth' || silencioso) return;
+      if (err.tipo === 'no_disponible') {
+        mostrarAviso('aviso-bandeja', err.message, 'info');
+      } else if (err.tipo !== 'red') {
+        mostrarAviso('aviso-bandeja', 'No se pudo cargar la bandeja: ' + err.message, 'error');
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------ *
+   * 5. Contactos
+   * ------------------------------------------------------------------ */
+
+  function renderizarContactos(lista) {
+    const cuerpo = $('tabla-contactos-cuerpo');
+    const vacio = $('contactos-vacio');
+    const contador = $('contador-contactos');
+    cuerpo.replaceChildren();
+
+    contador.textContent = `${fmtNumero.format(lista.length)} contactos`;
+
+    if (!lista.length) {
+      vacio.hidden = false;
+      return;
+    }
+    vacio.hidden = true;
+
+    for (const c of lista) {
+      const fila = el('tr', {},
+        el('td', { class: 'dato-fuerte', text: c.nombre || '—' }),
+        el('td', { class: 'celda-numero', text: c.numero ? formatearCuenta(c.numero) : '—' }),
+        el('td', { text: c.nota || '' }),
+        el('td', { text: ETIQUETAS_ORIGEN[c.origen] || c.origen || '—' })
+      );
+      cuerpo.appendChild(fila);
+    }
+  }
+
+  async function cargarContactos(consulta) {
+    try {
+      const q = encodeURIComponent(consulta || '');
+      const datos = await api('/api/contactos?q=' + q);
+      mostrarAviso('aviso-contactos', '');
+      const lista = Array.isArray(datos)
+        ? datos
+        : (datos && (datos.contactos || datos.resultados || datos.items)) || [];
+      renderizarContactos(Array.isArray(lista) ? lista : []);
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      if (err.tipo === 'no_disponible') {
+        mostrarAviso('aviso-contactos', err.message, 'info');
+      } else if (err.tipo !== 'red') {
+        mostrarAviso('aviso-contactos', 'No se pudieron consultar los contactos: ' + err.message, 'error');
+      }
+    }
+  }
+
+  function formatearResumenImportacion(res) {
+    if (!res) return 'Importación completada.';
+    if (typeof res === 'string') return res;
+    if (typeof res.mensaje === 'string' && res.mensaje) return res.mensaje;
+    const partes = [];
+    const campos = [
+      ['agregados', 'agregados'],
+      ['nuevos', 'nuevos'],
+      ['actualizados', 'actualizados'],
+      ['sinCambios', 'sin cambios'],
+      ['omitidos', 'omitidos'],
+      ['total', 'total en libreta'],
+    ];
+    for (const [k, etq] of campos) {
+      if (res[k] !== undefined && res[k] !== null) {
+        partes.push(`${fmtNumero.format(Number(res[k]) || 0)} ${etq}`);
+      }
+    }
+    return partes.length ? 'Importación completada: ' + partes.join(', ') + '.' : 'Importación completada.';
+  }
+
+  async function ejecutarImportacionContactos(cuerpo) {
+    const caja = $('resultado-importacion');
+    caja.className = 'aviso aviso-info';
+    caja.textContent = 'Importando contactos…';
+    caja.hidden = false;
+
+    try {
+      const res = await api('/api/contactos/importar', { method: 'POST', body: cuerpo });
+      caja.className = 'aviso aviso-sano';
+      caja.textContent = formatearResumenImportacion(res);
+      await cargarContactos($('input-buscar-contactos').value.trim());
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      caja.className = 'aviso ' + (err.tipo === 'no_disponible' ? 'aviso-info' : 'aviso-error');
+      caja.textContent = 'No se pudo importar: ' + err.message;
+    }
+  }
+
+  function manejarArchivoContactos(ev) {
+    const input = ev.target;
+    const archivo = input.files && input.files[0];
+    if (!archivo) return;
+
+    const nombre = (archivo.name || '').toLowerCase();
+    const formato = nombre.endsWith('.csv') ? 'csv' : 'vcf';
+
+    const lector = new window.FileReader();
+    lector.onload = () => {
+      const contenido = typeof lector.result === 'string' ? lector.result : '';
+      input.value = '';
+      if (!contenido.trim()) {
+        mostrarAviso('resultado-importacion', 'El archivo seleccionado está vacío.', 'alerta');
+        return;
+      }
+      ejecutarImportacionContactos({ formato, contenido });
+    };
+    lector.onerror = () => {
+      input.value = '';
+      mostrarAviso('resultado-importacion', 'No se pudo leer el archivo seleccionado.', 'error');
+    };
+    lector.readAsText(archivo, 'utf-8');
+  }
+
+  /* ------------------------------------------------------------------ *
+   * 6. Ajustes
+   * ------------------------------------------------------------------ */
+
+  function nombreMotorTranscripcion(id) {
+    if (id === 'whisper') return 'Whisper';
+    if (id === 'apple') return 'Apple';
+    if (id === 'comando') return 'Comando personalizado';
+    return visibleTexto(id || 'Motor');
+  }
+
+  function nombreModeloTranscripcion(clave) {
+    const nombres = {
+      'large-v3-turbo-q5_0': 'Large v3 Turbo Q5_0',
+      'large-v3-turbo': 'Large v3 Turbo',
+      small: 'Small',
+      base: 'Base',
+    };
+    return nombres[clave] || visibleTexto(clave || 'Modelo');
+  }
+
+  function normalizarOrdenMotores(valor) {
+    if (!Array.isArray(valor)) return [];
+    const vistos = new Set();
+    const orden = [];
+    for (const item of valor) {
+      const id = typeof item === 'string' ? item.trim() : '';
+      if (!id || vistos.has(id)) continue;
+      vistos.add(id);
+      orden.push(id);
+    }
+    return orden;
+  }
+
+  function formatearTiempoRestante(segundos) {
+    const total = Math.max(0, Math.ceil(Number(segundos) || 0));
+    if (total < 60) return `${total} s restantes`;
+    const minutos = Math.ceil(total / 60);
+    if (minutos < 60) return `${minutos} min restantes`;
+    const horas = Math.floor(minutos / 60);
+    const resto = minutos % 60;
+    return resto ? `${horas} h ${resto} min restantes` : `${horas} h restantes`;
+  }
+
+  function renderizarMotoresTranscripcion() {
+    const lista = $('cfg-trans-motores');
+    const estado = estadoApp.transcripcionEstado;
+    const motores = estado && Array.isArray(estado.motores) ? estado.motores : [];
+    const porId = new Map(motores.map((motor) => [String(motor.id || ''), motor]));
+    lista.replaceChildren();
+
+    if (!estadoApp.transcripcionOrden.length) {
+      lista.appendChild(el('p', { class: 'texto-tenue', text: 'No hay motores configurados.' }));
+      return;
+    }
+
+    estadoApp.transcripcionOrden.forEach((id, indice) => {
+      const motor = porId.get(id);
+      const disponible = Boolean(motor && motor.disponible);
+      const estadoTexto = !motor
+        ? 'Comprobando disponibilidad…'
+        : (disponible ? 'Disponible ✓' : visibleTexto(motor.motivo || 'No disponible'));
+      const info = el('div', { class: 'trans-motor-info' },
+        el('strong', { class: 'trans-motor-nombre', text: nombreMotorTranscripcion(id) }),
+        el('span', {
+          class: 'trans-motor-estado' + (disponible ? ' trans-motor-disponible' : ' trans-motor-no-disponible'),
+          text: estadoTexto,
+        })
+      );
+      const acciones = el('div', { class: 'trans-motor-acciones' },
+        el('button', {
+          type: 'button',
+          class: 'btn btn-peq btn-secundario trans-motor-mover',
+          disabled: indice === 0,
+          'aria-label': 'Subir ' + nombreMotorTranscripcion(id),
+          title: 'Subir',
+          onClick: () => moverMotorTranscripcion(indice, -1),
+          text: '↑',
+        }),
+        el('button', {
+          type: 'button',
+          class: 'btn btn-peq btn-secundario trans-motor-mover',
+          disabled: indice === estadoApp.transcripcionOrden.length - 1,
+          'aria-label': 'Bajar ' + nombreMotorTranscripcion(id),
+          title: 'Bajar',
+          onClick: () => moverMotorTranscripcion(indice, 1),
+          text: '↓',
+        })
+      );
+      lista.appendChild(el('div', { class: 'trans-motor-fila', role: 'listitem' }, info, acciones));
+    });
+  }
+
+  function moverMotorTranscripcion(indice, desplazamiento) {
+    const destino = indice + desplazamiento;
+    if (indice < 0 || destino < 0 || destino >= estadoApp.transcripcionOrden.length) return;
+    const orden = estadoApp.transcripcionOrden.slice();
+    [orden[indice], orden[destino]] = [orden[destino], orden[indice]];
+    estadoApp.transcripcionOrden = orden;
+    renderizarMotoresTranscripcion();
+  }
+
+  async function ejecutarAccionModeloTranscripcion(modelo, accion, boton) {
+    const clave = String(modelo && modelo.clave || '');
+    if (!clave) return;
+
+    if (accion === 'usar') {
+      $('cfg-trans-modelo').value = clave;
+      renderizarModelosTranscripcion();
+      mostrarToast('Modelo seleccionado. Guarda los ajustes para aplicarlo.');
+      return;
+    }
+
+    if (accion === 'quitar') {
+      const nombre = nombreModeloTranscripcion(clave);
+      const tamano = formatearBytes(modelo.tamano);
+      const confirmado = window.confirm(`¿Quitar el modelo ${nombre} (${tamano})? Podrás descargarlo de nuevo cuando lo necesites.`);
+      if (!confirmado) return;
+    }
+
+    if (boton) boton.disabled = true;
+    mostrarAviso('cfg-trans-estado', 'Actualizando el modelo…', 'info');
+    try {
+      if (accion === 'quitar') {
+        await api('/api/transcripcion/modelos/' + encodeURIComponent(clave), { method: 'DELETE' });
+        mostrarToast('Modelo quitado.');
+      } else {
+        await api('/api/transcripcion/modelos/' + encodeURIComponent(clave) + '/' + accion, { method: 'POST' });
+        mostrarToast(accion === 'pausar' ? 'Descarga pausada.' : 'Descarga iniciada.');
+      }
+      await cargarEstadoTranscripcion(true);
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      mostrarAviso('cfg-trans-estado', 'No se pudo actualizar el modelo: ' + visibleTexto(err.message), 'error');
+    } finally {
+      if (boton && boton.isConnected) boton.disabled = false;
+    }
+  }
+
+  function renderizarModelosTranscripcion() {
+    const lista = $('cfg-trans-modelos');
+    const estado = estadoApp.transcripcionEstado;
+    const modelos = estado && Array.isArray(estado.modelos) ? estado.modelos : [];
+    const seleccionado = $('cfg-trans-modelo').value;
+    lista.replaceChildren();
+
+    if (!estado) {
+      lista.appendChild(el('p', { class: 'texto-tenue', text: 'Cargando modelos…' }));
+      return;
+    }
+    if (!modelos.length) {
+      lista.appendChild(el('p', { class: 'texto-tenue', text: 'No hay modelos disponibles en el catálogo.' }));
+      return;
+    }
+
+    for (const modelo of modelos) {
+      const clave = String(modelo.clave || '');
+      const tamano = Math.max(0, Number(modelo.tamano) || 0);
+      const parcial = Math.max(0, Number(modelo.parcial) || 0);
+      const bytes = Math.max(0, Number(modelo.bytes) || 0);
+      const descargados = tamano ? Math.min(tamano, Math.max(parcial, bytes)) : Math.max(parcial, bytes);
+      const velocidad = Math.max(0, Number(modelo.velocidad) || 0);
+      const porcentaje = tamano ? Math.min(100, descargados * 100 / tamano) : 0;
+      const descargando = Boolean(modelo.descargando);
+      const descargado = Boolean(modelo.descargado);
+      const esSeleccionado = clave === seleccionado;
+      const titulo = el('div', { class: 'trans-modelo-titulo' },
+        el('strong', { text: nombreModeloTranscripcion(clave) })
+      );
+      if (clave === 'large-v3-turbo-q5_0') {
+        titulo.appendChild(el('span', { class: 'trans-recomendado', text: 'Recomendado' }));
+      }
+      if (esSeleccionado) {
+        titulo.appendChild(el('span', { class: 'trans-en-uso', text: 'Seleccionado' }));
+      }
+
+      const cabecera = el('div', { class: 'trans-modelo-cabecera' },
+        titulo,
+        el('span', { class: 'trans-modelo-tamano', text: formatearBytes(tamano) })
+      );
+      const tarjeta = el('article', {
+        class: 'trans-modelo-tarjeta' + (esSeleccionado ? ' trans-modelo-seleccionado' : ''),
+      }, cabecera);
+
+      if (descargando || (!descargado && parcial > 0)) {
+        const porcentajeTexto = `${Math.round(porcentaje)} %`;
+        tarjeta.appendChild(el('progress', {
+          class: 'trans-progreso',
+          max: '100',
+          value: String(porcentaje),
+          'aria-label': 'Descarga de ' + nombreModeloTranscripcion(clave),
+          'aria-valuetext': porcentajeTexto,
+        }));
+        const detalle = [porcentajeTexto, `${formatearBytes(descargados)} de ${formatearBytes(tamano)}`];
+        if (descargando && velocidad > 0) {
+          detalle.push(formatearBytes(velocidad) + '/s');
+          detalle.push(formatearTiempoRestante((tamano - descargados) / velocidad));
+        } else if (!descargando) {
+          detalle.unshift('Pausada');
+        }
+        tarjeta.appendChild(el('p', { class: 'trans-progreso-info', text: detalle.join(' · ') }));
+      } else if (descargado) {
+        tarjeta.appendChild(el('p', { class: 'trans-modelo-meta', text: 'Descargado y listo para usar.' }));
+      } else {
+        tarjeta.appendChild(el('p', { class: 'trans-modelo-meta', text: 'No descargado.' }));
+      }
+
+      if (modelo.error) {
+        tarjeta.appendChild(el('p', {
+          class: 'trans-modelo-error',
+          text: visibleTexto(modelo.error),
+        }));
+      }
+
+      const acciones = el('div', { class: 'trans-modelo-acciones' });
+      if (descargando) {
+        const boton = el('button', {
+          type: 'button',
+          class: 'btn btn-peq btn-secundario',
+          text: 'Pausar',
+        });
+        boton.addEventListener('click', () => ejecutarAccionModeloTranscripcion(modelo, 'pausar', boton));
+        acciones.appendChild(boton);
+      } else if (descargado) {
+        if (esSeleccionado) {
+          acciones.appendChild(el('button', {
+            type: 'button',
+            class: 'btn btn-peq btn-secundario',
+            disabled: true,
+            text: 'En uso',
+          }));
+        } else {
+          const usar = el('button', {
+            type: 'button',
+            class: 'btn btn-peq btn-secundario',
+            text: 'Usar este',
+          });
+          usar.addEventListener('click', () => ejecutarAccionModeloTranscripcion(modelo, 'usar', usar));
+          acciones.appendChild(usar);
+        }
+        const quitar = el('button', {
+          type: 'button',
+          class: 'btn btn-peq btn-peligro',
+          text: 'Quitar',
+        });
+        quitar.addEventListener('click', () => ejecutarAccionModeloTranscripcion(modelo, 'quitar', quitar));
+        acciones.appendChild(quitar);
+      } else {
+        const descargar = el('button', {
+          type: 'button',
+          class: 'btn btn-peq btn-primario',
+          text: parcial > 0 ? 'Reanudar' : 'Descargar',
+        });
+        descargar.addEventListener('click', () => ejecutarAccionModeloTranscripcion(modelo, 'descargar', descargar));
+        acciones.appendChild(descargar);
+      }
+      tarjeta.appendChild(acciones);
+      lista.appendChild(tarjeta);
+    }
+  }
+
+  function programarRefrescoTranscripcion() {
+    if (estadoApp.timerTranscripcion) {
+      window.clearTimeout(estadoApp.timerTranscripcion);
+      estadoApp.timerTranscripcion = null;
+    }
+    const modelos = estadoApp.transcripcionEstado && estadoApp.transcripcionEstado.modelos;
+    const descargando = Array.isArray(modelos) && modelos.some((modelo) => modelo && modelo.descargando);
+    if (estadoApp.vista !== 'ajustes' || !descargando) return;
+    estadoApp.timerTranscripcion = window.setTimeout(() => {
+      estadoApp.timerTranscripcion = null;
+      cargarEstadoTranscripcion(true);
+    }, 1000);
+  }
+
+  async function cargarEstadoTranscripcion(mostrarError) {
+    try {
+      const estado = await api('/api/transcripcion/estado');
+      if (!estado || typeof estado !== 'object') throw new Error('Estado de transcripción no válido');
+      estadoApp.transcripcionEstado = estado;
+
+      if (!estadoApp.transcripcionOrden.length) {
+        estadoApp.transcripcionOrden = normalizarOrdenMotores(estado.orden);
+      }
+      if (!estadoApp.configActual) {
+        $('cfg-trans-activa').checked = Boolean(estado.activa);
+        $('cfg-trans-idioma').value = ['es', 'en', 'pt', 'auto'].includes(estado.idioma) ? estado.idioma : 'es';
+        $('cfg-trans-modelo').value = typeof estado.modelo === 'string' && estado.modelo
+          ? estado.modelo
+          : 'large-v3-turbo-q5_0';
+      }
+
+      renderizarMotoresTranscripcion();
+      renderizarModelosTranscripcion();
+      if (mostrarError) mostrarAviso('cfg-trans-estado', '');
+      programarRefrescoTranscripcion();
+      return estado;
+    } catch (err) {
+      if (err.tipo === 'auth') return null;
+      if (mostrarError) {
+        mostrarAviso('cfg-trans-estado', 'No se pudo cargar el estado de transcripción: ' + visibleTexto(err.message), 'error');
+      }
+      programarRefrescoTranscripcion();
+      return null;
+    }
+  }
+
+  function actualizarAlertaAutomatica() {
+    const seleccionada = document.querySelector('input[name="aprobacion"]:checked');
+    const esAuto = seleccionada && seleccionada.value === 'automatica';
+    $('alerta-automatica').hidden = !esAuto;
+  }
+
+  function rellenarFormularioConfig(cfg) {
+    if (!cfg || typeof cfg !== 'object') return;
+    estadoApp.configActual = cfg;
+
+    const aprob = cfg.aprobacion === 'automatica' ? 'automatica' : 'manual';
+    const radio = document.querySelector(`input[name="aprobacion"][value="${aprob}"]`);
+    if (radio) radio.checked = true;
+    actualizarAlertaAutomatica();
+
+    $('cfg-pais').value = typeof cfg.pais === 'string' ? cfg.pais : '';
+    $('cfg-pausa').value = Number.isFinite(Number(cfg.pausaEnvioMs)) ? String(cfg.pausaEnvioMs) : '1600';
+    const chatCfg = cfg.chat && typeof cfg.chat === 'object' ? cfg.chat : {};
+    $('cfg-chat-envio-directo').checked = chatCfg.envioDirecto !== false;
+    $('cfg-media').checked = cfg.descargarMedia !== false;
+
+    const trans = cfg.transcripcion && typeof cfg.transcripcion === 'object' ? cfg.transcripcion : {};
+    $('cfg-trans-activa').checked = Boolean(trans.activa);
+    // Un idioma válido que no está en la lista (p. ej. «fr», puesto a mano) se añade y se conserva.
+    const selIdioma = $('cfg-trans-idioma');
+    const idioma = typeof trans.idioma === 'string' && trans.idioma ? trans.idioma : 'es';
+    if (![...selIdioma.options].some(o => o.value === idioma)) {
+      selIdioma.appendChild(el('option', { value: idioma, text: idioma }));
+    }
+    selIdioma.value = idioma;
+    $('cfg-trans-modelo').value = typeof trans.modelo === 'string' && trans.modelo
+      ? trans.modelo
+      : 'large-v3-turbo-q5_0';
+    $('cfg-trans-comando').value = typeof trans.comando === 'string' ? trans.comando : '';
+    const ordenConfig = normalizarOrdenMotores(trans.orden);
+    const ordenEstado = normalizarOrdenMotores(estadoApp.transcripcionEstado && estadoApp.transcripcionEstado.orden);
+    estadoApp.transcripcionOrden = ordenConfig.length ? ordenConfig : ordenEstado;
+    renderizarMotoresTranscripcion();
+    renderizarModelosTranscripcion();
+
+    $('cfg-puerto-info').textContent = cfg.puerto ? `Puerto local: 127.0.0.1:${cfg.puerto}` : '';
+  }
+
+  async function cargarConfig() {
+    try {
+      const cfg = await api('/api/config');
+      mostrarAviso('aviso-ajustes', '');
+      rellenarFormularioConfig(cfg);
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      if (err.tipo === 'no_disponible') {
+        mostrarAviso('aviso-ajustes', err.message, 'info');
+      } else if (err.tipo !== 'red') {
+        mostrarAviso('aviso-ajustes', 'No se pudo cargar la configuración: ' + err.message, 'error');
+      }
+    }
+  }
+
+  async function guardarConfig(ev) {
+    ev.preventDefault();
+    const btn = $('btn-guardar-ajustes');
+    btn.disabled = true;
+
+    const aprobEl = document.querySelector('input[name="aprobacion"]:checked');
+    const pausaNum = Number($('cfg-pausa').value);
+    const cambios = {
+      aprobacion: aprobEl && aprobEl.value === 'automatica' ? 'automatica' : 'manual',
+      pais: $('cfg-pais').value.trim(),
+      pausaEnvioMs: Number.isFinite(pausaNum) && pausaNum >= 0 ? Math.round(pausaNum) : 1600,
+      descargarMedia: $('cfg-media').checked,
+      chat: {
+        envioDirecto: $('cfg-chat-envio-directo').checked,
+      },
+      transcripcion: {
+        activa: $('cfg-trans-activa').checked,
+        orden: estadoApp.transcripcionOrden.slice(),
+        idioma: $('cfg-trans-idioma').value,
+        modelo: $('cfg-trans-modelo').value,
+        comando: $('cfg-trans-comando').value.trim(),
+      },
+    };
+
+    try {
+      const guardado = await api('/api/config', { method: 'PUT', body: cambios });
+      mostrarAviso('aviso-ajustes', 'Ajustes guardados correctamente.', 'sano');
+      if (guardado && typeof guardado === 'object') {
+        rellenarFormularioConfig(guardado);
+      }
+      if (estadoApp.transcripcionEstado) {
+        estadoApp.transcripcionEstado = {
+          ...estadoApp.transcripcionEstado,
+          ...cambios.transcripcion,
+        };
+      }
+      await cargarEstadoTranscripcion(true);
+      mostrarToast('Ajustes guardados.');
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      mostrarAviso('aviso-ajustes', 'No se pudieron guardar los ajustes: ' + visibleTexto(err.message), 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  /* ------------------------------------------------------------------ *
+   * 7. Conectar con tu IA (copiar comandos)
+   * ------------------------------------------------------------------ */
+
+  async function copiarComando(texto) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(texto);
+        mostrarToast('Comando copiado al portapapeles.');
+        return;
+      }
+    } catch (_) {
+      // Fallback debajo
+    }
+    mostrarToast('Selecciona y copia el comando: ' + texto);
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Enlace de eventos y arranque
+   * ------------------------------------------------------------------ */
+
+  function enlazarEventos() {
+    for (const btn of document.querySelectorAll('.nav-item[data-vista]')) {
+      btn.addEventListener('click', () => {
+        cambiarVista(btn.getAttribute('data-vista'));
+      });
+    }
+
+    for (const btn of document.querySelectorAll('[data-ir-vista]')) {
+      btn.addEventListener('click', () => {
+        cambiarVista(btn.getAttribute('data-ir-vista'));
+      });
+    }
+
+    $('btn-reintentar-acceso').addEventListener('click', () => {
+      iniciar();
+    });
+
+    $('btn-reintentar-red').addEventListener('click', () => {
+      cargarEstado();
+      cambiarVista(estadoApp.vista);
+    });
+
+    $('btn-refrescar-estado').addEventListener('click', () => cargarEstado());
+    $('btn-generar-qr').addEventListener('click', () => solicitarNuevoQr());
+
+    $('btn-refrescar-resumen').addEventListener('click', () => cargarResumen());
+
+    $('btn-nuevo-chat').addEventListener('click', () => abrirDialogoNuevoChat());
+    $('btn-cerrar-nuevo-chat').addEventListener('click', () => $('dialogo-nuevo-chat').close());
+    $('dialogo-nuevo-chat').addEventListener('click', (ev) => {
+      if (ev.target === $('dialogo-nuevo-chat')) $('dialogo-nuevo-chat').close();
+    });
+    $('input-nuevo-chat').addEventListener('input', (ev) => {
+      const q = (ev.target.value || '').trim();
+      if (estadoApp.timerNuevoChat) window.clearTimeout(estadoApp.timerNuevoChat);
+      estadoApp.timerNuevoChat = window.setTimeout(() => {
+        buscarContactosNuevoChat(q);
+      }, 200);
+    });
+
+    $('btn-refrescar-chats').addEventListener('click', () => {
+      estadoApp.firmaListaChats = '';
+      cargarChats(true);
+      if (estadoApp.chatActivo) cargarConversacionActiva(estadoApp.chatActivo, false);
+    });
+
+    $('buscar-chats').addEventListener('input', (ev) => {
+      estadoApp.filtroChats = ev.target.value || '';
+      estadoApp.firmaListaChats = '';
+      renderizarListaChats();
+    });
+
+    $('btn-volver-chats').addEventListener('click', () => {
+      $('chats-layout').classList.remove('mostrando-hilo');
+    });
+
+    $('compositor-texto').addEventListener('input', (ev) => {
+      const val = ev.target.value || '';
+      if (estadoApp.chatActivo) {
+        estadoApp.borradoresChat.set(estadoApp.chatActivo.chat, val);
+      }
+      ajustarFilasCompositor();
+      actualizarEstadoCompositor();
+    });
+    $('compositor-texto').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+        ev.preventDefault();
+        enviarDesdeCompositor();
+      }
+    });
+    $('btn-enviar-chat').addEventListener('click', () => enviarDesdeCompositor());
+    $('btn-adjuntar').addEventListener('click', () => $('input-adjunto-chat').click());
+    $('input-adjunto-chat').addEventListener('change', (ev) => {
+      const archivo = ev.target.files && ev.target.files[0];
+      if (archivo) seleccionarAdjuntoChat(archivo);
+    });
+    $('btn-quitar-adjunto').addEventListener('click', () => limpiarAdjuntoPendiente());
+    $('btn-grabar-voz').addEventListener('click', () => iniciarGrabacionVoz());
+    $('btn-cancelar-voz').addEventListener('click', () => cancelarGrabacionVoz());
+    $('btn-enviar-voz').addEventListener('click', () => enviarGrabacionVoz());
+
+    $('btn-refrescar-bandeja').addEventListener('click', () => cargarBandeja(false));
+    for (const tab of document.querySelectorAll('.pestana[data-tab-bandeja]')) {
+      tab.addEventListener('click', () => {
+        estadoApp.tabBandeja = tab.getAttribute('data-tab-bandeja');
+        renderizarBandeja();
+      });
+    }
+
+    $('btn-cancelar-confirmar').addEventListener('click', () => {
+      estadoApp.trabajoPorConfirmar = null;
+      $('dialogo-confirmar').close();
+    });
+    $('btn-aceptar-confirmar').addEventListener('click', () => confirmarAprobarTrabajo());
+
+    $('btn-cerrar-imagen').addEventListener('click', () => $('dialogo-imagen').close());
+    $('dialogo-imagen').addEventListener('click', (ev) => {
+      if (ev.target === $('dialogo-imagen')) $('dialogo-imagen').close();
+    });
+
+    $('input-archivo-contactos').addEventListener('change', manejarArchivoContactos);
+    $('btn-importar-macos').addEventListener('click', () => ejecutarImportacionContactos({ formato: 'macos' }));
+    $('btn-importar-whatsapp').addEventListener('click', () => ejecutarImportacionContactos({ formato: 'whatsapp' }));
+
+    $('form-buscar-contactos').addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      cargarContactos($('input-buscar-contactos').value.trim());
+    });
+    $('input-buscar-contactos').addEventListener('input', () => {
+      if (estadoApp.timerBuscarContactos) window.clearTimeout(estadoApp.timerBuscarContactos);
+      estadoApp.timerBuscarContactos = window.setTimeout(() => {
+        cargarContactos($('input-buscar-contactos').value.trim());
+      }, 250);
+    });
+
+    for (const radio of document.querySelectorAll('input[name="aprobacion"]')) {
+      radio.addEventListener('change', actualizarAlertaAutomatica);
+    }
+    $('form-ajustes').addEventListener('submit', guardarConfig);
+    $('btn-recargar-ajustes').addEventListener('click', async () => {
+      if (estadoApp.configActual) rellenarFormularioConfig(estadoApp.configActual);
+      else await cargarConfig();
+      mostrarAviso('aviso-ajustes', '');
+      await cargarEstadoTranscripcion(true);
+    });
+
+    for (const btn of document.querySelectorAll('[data-copiar]')) {
+      btn.addEventListener('click', () => copiarComando(btn.getAttribute('data-copiar')));
+    }
+
+    window.addEventListener('hashchange', () => {
+      if (window.location.hash && window.location.hash.includes('codigo=')) {
+        canjearCodigo().then(iniciar);
+      }
+    });
+    window.addEventListener('beforeunload', revocarTodosLosBlobs);
+  }
+
+  function iniciar() {
+    const token = extraerToken();
+    if (!token) {
+      mostrarPantallaAcceso();
+      return;
+    }
+
+    $('pantalla-acceso').hidden = true;
+    $('app').hidden = false;
+
+    cambiarVista(estadoApp.vista || 'estado');
+    cargarBandeja(true);
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    enlazarEventos();
+    canjearCodigo().then(iniciar);
+  });
+})();

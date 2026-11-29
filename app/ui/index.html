@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>BtoChasqui</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand" aria-label="BtoChasqui">
+          <span class="brand-mark" aria-hidden="true">
+            <span class="brand-sun"></span>
+            <span class="brand-path"></span>
+          </span>
+          <span>
+            <strong>BtoChasqui</strong>
+            <small>WhatsApp para tu agente de IA</small>
+          </span>
+        </div>
+        <span class="local-badge"><i></i> Todo queda en tu equipo</span>
+      </header>
+
+      <div class="workspace">
+        <aside class="progress-panel" aria-label="Progreso de la instalación">
+          <div class="progress-copy">
+            <p class="eyebrow">Asistente de instalación</p>
+            <h1>Listo en pocos pasos</h1>
+            <p>Te acompañamos desde los requisitos hasta la conexión con tu IA.</p>
+          </div>
+
+          <ol class="steps" id="steps">
+            <li class="is-current" data-step-indicator="0">
+              <span>1</span><div><strong>Bienvenida</strong><small>Conoce BtoChasqui</small></div>
+            </li>
+            <li data-step-indicator="1">
+              <span>2</span><div><strong>Requisitos</strong><small>Comprueba Node.js</small></div>
+            </li>
+            <li data-step-indicator="2">
+              <span>3</span><div><strong>Carpeta de datos</strong><small>Elige dónde guardar</small></div>
+            </li>
+            <li data-step-indicator="3">
+              <span>4</span><div><strong>Instalar</strong><small>Motor y servicio</small></div>
+            </li>
+            <li data-step-indicator="4">
+              <span>5</span><div><strong>Vincular</strong><small>Escanea el QR</small></div>
+            </li>
+            <li data-step-indicator="5">
+              <span>6</span><div><strong>Conectar tu IA</strong><small>Activa tu arnés</small></div>
+            </li>
+          </ol>
+
+          <div class="privacy-note">
+            <span aria-hidden="true">✓</span>
+            <p><strong>Tu decisión manda.</strong> Ningún mensaje sale sin tu aprobación.</p>
+          </div>
+        </aside>
+
+        <main class="stage" id="stage">
+          <section class="screen is-active" data-screen="0" aria-labelledby="welcome-title">
+            <div class="hero-illustration" aria-hidden="true">
+              <div class="signal signal-one"></div>
+              <div class="signal signal-two"></div>
+              <div class="message-card message-card-back">IA</div>
+              <div class="message-card message-card-front"><span>✓</span></div>
+            </div>
+            <p class="eyebrow">Bienvenido</p>
+            <h2 id="welcome-title">Tu WhatsApp, conectado con la IA que prefieras</h2>
+            <p class="lead">BtoChasqui instala un puente local para que tu agente lea tus mensajes y prepare respuestas que tú apruebas.</p>
+
+            <div class="notice warning">
+              <span class="notice-icon" aria-hidden="true">!</span>
+              <div>
+                <strong>Cliente no oficial de WhatsApp</strong>
+                <p>BtoChasqui usa el protocolo multidispositivo mediante una biblioteca no oficial. Existe un riesgo de suspensión de la cuenta que ninguna biblioteca puede eliminar.</p>
+              </div>
+            </div>
+
+            <ul class="benefits">
+              <li><span>✓</span> Funciona en tu propia computadora.</li>
+              <li><span>✓</span> No tiene telemetría ni servicios de pago activados.</li>
+              <li><span>✓</span> Cada envío requiere aprobación humana de fábrica.</li>
+            </ul>
+
+            <footer class="actions actions-end">
+              <button class="button primary" type="button" data-next>Comenzar <span>→</span></button>
+            </footer>
+          </section>
+
+          <section class="screen" data-screen="1" aria-labelledby="requirements-title" hidden>
+            <p class="eyebrow">Paso 2 de 6</p>
+            <h2 id="requirements-title">Comprobemos tu equipo</h2>
+            <p class="lead compact" id="requirements-lead">BtoChasqui necesita Node.js 20 o posterior y npm para ejecutar el motor local.</p>
+
+            <div class="requirement-card" id="node-card" aria-live="polite">
+              <div class="requirement-icon" id="node-icon">···</div>
+              <div class="requirement-details">
+                <div class="requirement-heading">
+                  <strong id="node-title">Node.js 20+</strong>
+                  <span class="status-pill pending" id="node-status">Comprobando</span>
+                </div>
+                <p id="node-summary">Buscando Node.js en las ubicaciones habituales…</p>
+                <dl id="node-details" hidden>
+                  <div><dt>Versión</dt><dd id="node-version">—</dd></div>
+                  <div><dt>Ruta</dt><dd id="node-path">—</dd></div>
+                  <div id="npm-row"><dt>npm</dt><dd id="npm-path">—</dd></div>
+                </dl>
+              </div>
+            </div>
+
+            <div class="install-help" id="node-help" hidden>
+              <h3>Cómo instalarlo</h3>
+              <div data-os="macos" hidden>
+                <p>Descarga el instalador LTS desde <code>nodejs.org</code> o usa Homebrew:</p>
+                <code class="command">brew install node@22</code>
+              </div>
+              <div data-os="windows" hidden>
+                <p>Descarga el instalador LTS desde <code>nodejs.org</code> o abre Terminal y ejecuta:</p>
+                <code class="command">winget install OpenJS.NodeJS.LTS</code>
+                <p class="muted">Windows puede pedir permisos de administrador.</p>
+              </div>
+              <div data-os="linux" hidden>
+                <p>Instala Node.js 20 o posterior con el gestor de paquetes de tu distribución.</p>
+                <p class="muted">El gestor de paquetes puede pedir <code>sudo</code>.</p>
+              </div>
+            </div>
+
+            <div class="other-ways" id="other-ways">
+              <h3>Otras formas de instalar</h3>
+              <ul>
+                <li><strong>Por comandos:</strong> <code>instalar.sh</code> en macOS y Linux, <code>instalar.ps1</code> en Windows.</li>
+                <li data-os="macos" hidden><strong>Con Homebrew en macOS:</strong> <code>./instalar.sh --con-brew</code></li>
+                <li><strong>Pídeselo a tu IA:</strong> pega en tu agente el texto de <code>INSTALAR-CON-IA.md</code>.</li>
+              </ul>
+              <p>Cada carpeta del paquete trae su propio LÉAME con los pasos para tu sistema.</p>
+            </div>
+
+            <div class="inline-error" id="requirements-error" role="alert" hidden></div>
+
+            <footer class="actions">
+              <button class="button ghost" type="button" data-back>← Atrás</button>
+              <div class="action-group">
+                <button class="button secondary" type="button" id="recheck-node">Volver a comprobar</button>
+                <button class="button primary" type="button" id="requirements-next" disabled>Continuar →</button>
+              </div>
+            </footer>
+          </section>
+
+          <section class="screen" data-screen="2" aria-labelledby="folder-title" hidden>
+            <p class="eyebrow">Paso 3 de 6</p>
+            <h2 id="folder-title">Elige la carpeta de datos</h2>
+            <p class="lead compact">Aquí vivirán tu sesión, mensajes, contactos, medios y configuración. BtoChasqui no los sube a ningún servicio.</p>
+
+            <label class="field-label" for="home-input">Carpeta de datos de BtoChasqui</label>
+            <div class="path-field">
+              <span aria-hidden="true">⌂</span>
+              <input id="home-input" type="text" spellcheck="false" autocomplete="off" />
+            </div>
+            <p class="field-help">Debe ser una ruta absoluta. Puedes conservar la ubicación recomendada.</p>
+
+            <div class="data-map">
+              <div><span class="data-icon">◫</span><strong>Mensajes y medios</strong><small>Solo en este equipo</small></div>
+              <div><span class="data-icon">♙</span><strong>Sesión de WhatsApp</strong><small>Nunca se elimina automáticamente</small></div>
+              <div><span class="data-icon">⌁</span><strong>Motor local</strong><small>Sin nube administrada</small></div>
+            </div>
+
+            <div class="inline-error" id="folder-error" role="alert" hidden></div>
+
+            <footer class="actions">
+              <button class="button ghost" type="button" data-back>← Atrás</button>
+              <button class="button primary" type="button" id="folder-next">Usar esta carpeta →</button>
+            </footer>
+          </section>
+
+          <section class="screen" data-screen="3" aria-labelledby="install-title" hidden>
+            <p class="eyebrow">Paso 4 de 6</p>
+            <h2 id="install-title">Instalar BtoChasqui</h2>
+            <p class="lead compact">Copiaremos el motor y configuraremos el arranque automático para tu usuario.</p>
+
+            <div class="notice info">
+              <span class="notice-icon" aria-hidden="true">i</span>
+              <div><strong>No necesita administrador</strong><p>La instalación y el servicio se guardan en tu cuenta de usuario.</p></div>
+            </div>
+
+            <div class="install-plan">
+              <div><span>1</span><p><strong>Copiar el motor</strong><small>Archivos y dependencias de BtoChasqui</small></p></div>
+              <div><span>2</span><p><strong>Instalar dependencias</strong><small>Con npm, sin módulos de desarrollo</small></p></div>
+              <div><span>3</span><p><strong>Activar el servicio</strong><small>Arranque automático de tu usuario</small></p></div>
+            </div>
+
+            <div class="log-panel" id="install-log" aria-live="polite">
+              <div class="log-heading"><span>Registro de instalación</span><i id="install-spinner" hidden></i></div>
+              <pre id="install-output">Listo para instalar.</pre>
+            </div>
+
+            <div class="inline-error" id="install-error" role="alert" hidden></div>
+
+            <footer class="actions">
+              <button class="button ghost" type="button" data-back id="install-back">← Atrás</button>
+              <button class="button primary" type="button" id="install-button">Instalar ahora</button>
+            </footer>
+          </section>
+
+          <section class="screen" data-screen="4" aria-labelledby="link-title" hidden>
+            <div class="link-visual" aria-hidden="true">
+              <span class="phone-outline"><i></i></span>
+              <span class="link-wave wave-one"></span>
+              <span class="link-wave wave-two"></span>
+            </div>
+            <p class="eyebrow">Paso 5 de 6</p>
+            <h2 id="link-title">Vincula tu WhatsApp</h2>
+            <p class="lead compact">Esperaremos al servicio. Cuando esté listo, abre el panel y escanea el QR desde WhatsApp → Dispositivos vinculados.</p>
+
+            <div class="service-state" id="service-state" aria-live="polite">
+              <span class="pulse-dot"></span>
+              <div><strong id="service-title">Esperando al servicio…</strong><p id="service-copy">La primera ejecución puede tardar unos segundos.</p></div>
+            </div>
+
+            <div class="state-json" id="state-json" hidden></div>
+            <div class="inline-error" id="link-error" role="alert" hidden></div>
+
+            <footer class="actions wrap-actions">
+              <button class="button secondary" type="button" id="retry-service">Volver a comprobar</button>
+              <div class="action-group">
+                <button class="button ghost" type="button" id="integration-next" disabled>Conectar mi IA</button>
+                <button class="button primary" type="button" id="open-panel" disabled>Abrir panel y mostrar QR →</button>
+              </div>
+            </footer>
+          </section>
+
+          <section class="screen" data-screen="5" aria-labelledby="integration-title" hidden>
+            <p class="eyebrow">Paso 6 de 6</p>
+            <h2 id="integration-title">Conecta BtoChasqui con tu IA</h2>
+            <p class="lead compact">Si detectamos tu arnés en este equipo, puedes conectarlo con un clic. También puedes seguir las instrucciones manuales.</p>
+
+            <div class="detected" id="detected">
+              <div class="detected-heading"><strong>Arnés de IA detectado</strong><span id="detected-status">Buscando…</span></div>
+              <ul id="detected-list"></ul>
+              <p class="detected-empty" id="detected-empty" hidden>No detectamos ningún arnés en este equipo. Abajo tienes las instrucciones manuales.</p>
+            </div>
+
+            <div class="tabs" role="tablist" aria-label="Arnés de IA">
+              <button class="tab is-active" type="button" role="tab" aria-selected="true" data-arnes="claude-code">Claude Code</button>
+              <button class="tab" type="button" role="tab" aria-selected="false" data-arnes="codex">Codex</button>
+              <button class="tab" type="button" role="tab" aria-selected="false" data-arnes="hermes">Hermes</button>
+              <button class="tab" type="button" role="tab" aria-selected="false" data-arnes="zcode">ZCode</button>
+              <button class="tab" type="button" role="tab" aria-selected="false" data-arnes="generico">Genérico</button>
+            </div>
+
+            <div class="integration-output">
+              <div class="integration-heading"><strong id="integration-label">Claude Code</strong><span id="integration-status">Generando…</span></div>
+              <pre id="integration-text" tabindex="0">Preparando instrucciones…</pre>
+              <button class="copy-button" type="button" id="copy-integration" disabled><span>▣</span> Copiar instrucciones</button>
+            </div>
+
+            <div class="notice success">
+              <span class="notice-icon" aria-hidden="true">✓</span>
+              <div><strong>Instalación local lista</strong><p>El panel seguirá siendo el lugar donde vinculas WhatsApp y apruebas cada envío.</p></div>
+            </div>
+
+            <div class="inline-error" id="integration-error" role="alert" hidden></div>
+
+            <footer class="actions actions-end">
+              <button class="button primary" type="button" id="open-panel-final">Abrir panel de BtoChasqui →</button>
+            </footer>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+    <script src="app.js" defer></script>
+  </body>
+</html>

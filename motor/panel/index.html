@@ -1,0 +1,771 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BtoChasqui — WhatsApp para tu agente de IA</title>
+  <link rel="icon" type="image/svg+xml" href="/panel/icono.svg">
+  <link rel="stylesheet" href="/panel/estilo.css">
+  <script src="/panel/app.js" defer></script>
+</head>
+<body>
+  <a class="saltar-contenido" href="#contenido-principal">Ir al contenido principal</a>
+
+  <!-- Pantalla sin token o sesión 401 -->
+  <main id="pantalla-acceso" class="pantalla-acceso" hidden>
+    <section class="tarjeta-acceso" aria-labelledby="acceso-titulo">
+      <div class="acceso-marca">
+        <img src="/panel/icono.svg" alt="" width="48" height="48">
+        <div>
+          <h1 id="acceso-titulo">BtoChasqui</h1>
+          <p class="subtitulo-marca">WhatsApp para tu agente de IA</p>
+        </div>
+      </div>
+      <div class="aviso aviso-info" role="status">
+        <p id="acceso-mensaje" class="acceso-mensaje-principal">
+          Abre el panel con <code>btochasqui panel</code> o desde la aplicación.
+        </p>
+      </div>
+      <p class="texto-secundario">
+        Por seguridad, este panel solo acepta conexiones locales autorizadas mediante un enlace
+        temporal con clave de acceso.
+      </p>
+      <ol class="lista-pasos">
+        <li>Abre la aplicación de escritorio <strong>BtoChasqui</strong> y pulsa «Abrir panel», o</li>
+        <li>Ejecuta <code>btochasqui panel</code> en tu terminal para abrirlo en el navegador.</li>
+      </ol>
+      <div class="acciones-fila">
+        <button id="btn-reintentar-acceso" type="button" class="btn btn-primario">
+          Volver a comprobar
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <!-- Aplicación principal -->
+  <div id="app" class="app" hidden>
+    <aside class="barra-lateral" aria-label="Navegación principal">
+      <div class="marca">
+        <img src="/panel/icono.svg" alt="" width="34" height="34" class="marca-icono">
+        <div class="marca-texto">
+          <span class="marca-nombre">BtoChasqui</span>
+          <span class="marca-lema">WhatsApp para tu IA</span>
+        </div>
+      </div>
+
+      <div id="estado-pildora" class="estado-pildora estado-pildora-neutro" role="status" aria-live="polite">
+        <span class="punto-estado" aria-hidden="true"></span>
+        <span id="estado-pildora-texto">Comprobando…</span>
+      </div>
+
+      <nav class="nav" aria-label="Secciones del panel">
+        <button type="button" class="nav-item" data-vista="estado" aria-current="page">
+          <svg class="nav-icono" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+            <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+            <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+            <path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 19h2v2h-2zM19 14h2v2h-2z"/>
+          </svg>
+          <span>Vincular / Estado</span>
+        </button>
+
+        <button type="button" class="nav-item" data-vista="resumen">
+          <svg class="nav-icono" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>
+          </svg>
+          <span>Resumen</span>
+        </button>
+
+        <button type="button" class="nav-item" data-vista="chats">
+          <svg class="nav-icono" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8A2.5 2.5 0 0 1 17.5 16H9l-5 4v-4.5z"/>
+          </svg>
+          <span>Chats</span>
+        </button>
+
+        <button type="button" class="nav-item" data-vista="bandeja">
+          <svg class="nav-icono" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 13l2.5-8h13L21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6z"/>
+            <path d="M3 13h5l2 3h4l2-3h5"/>
+          </svg>
+          <span>Bandeja</span>
+          <span id="badge-pendientes" class="badge-contador" hidden>0</span>
+        </button>
+
+        <button type="button" class="nav-item" data-vista="contactos">
+          <svg class="nav-icono" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="9" cy="8" r="4"/>
+            <path d="M2 20c0-3.5 3.1-6 7-6s7 2.5 7 6"/>
+            <circle cx="17.5" cy="9.5" r="2.5"/>
+            <path d="M16.5 14.5c2.6.4 4.5 2.2 4.5 4.8"/>
+          </svg>
+          <span>Contactos</span>
+        </button>
+
+        <button type="button" class="nav-item" data-vista="ajustes">
+          <svg class="nav-icono" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/>
+          </svg>
+          <span>Ajustes</span>
+        </button>
+
+        <button type="button" class="nav-item" data-vista="ia">
+          <svg class="nav-icono" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M8 9l-4 3 4 3M16 9l4 3-4 3M13.5 6l-3 12"/>
+          </svg>
+          <span>Conectar con tu IA</span>
+        </button>
+      </nav>
+
+      <div class="barra-pie">
+        <span id="info-version" class="texto-tenue">Servicio local</span>
+      </div>
+    </aside>
+
+    <main id="contenido-principal" class="contenido" tabindex="-1">
+      <div id="banner-red" class="banner-red" role="alert" hidden>
+        <span id="banner-red-texto">Sin conexión con el servicio local de BtoChasqui.</span>
+        <button id="btn-reintentar-red" type="button" class="btn btn-peq">Reintentar</button>
+      </div>
+
+      <!-- 1. VINCULAR / ESTADO -->
+      <section id="vista-estado" class="vista" aria-labelledby="titulo-estado">
+        <header class="vista-cabecera">
+          <div>
+            <h1 id="titulo-estado">Vincular y estado</h1>
+            <p class="vista-descripcion">Conexión de tu cuenta de WhatsApp y salud del servicio local.</p>
+          </div>
+          <button id="btn-refrescar-estado" type="button" class="btn btn-secundario">Actualizar</button>
+        </header>
+
+        <div id="aviso-estado" class="aviso" hidden></div>
+
+        <!-- Panel QR -->
+        <div id="bloque-qr" class="tarjeta bloque-qr" hidden>
+          <div class="qr-columnas">
+            <div class="qr-marco">
+              <img id="qr-imagen" class="qr-imagen" alt="Código QR para vincular WhatsApp" hidden>
+              <div id="qr-cargando" class="qr-cargando">Generando código QR…</div>
+            </div>
+            <div class="qr-instrucciones">
+              <h2>Vincula tu WhatsApp</h2>
+              <p class="texto-secundario">
+                Escanea el código desde tu teléfono para activar BtoChasqui. Se actualiza automáticamente cada 3 segundos.
+              </p>
+              <ol class="lista-pasos">
+                <li>Abre <strong>WhatsApp</strong> en tu teléfono.</li>
+                <li>Entra a <strong>Dispositivos vinculados</strong>.</li>
+                <li>Toca <strong>Vincular un dispositivo</strong>.</li>
+                <li>Apunta la cámara a este código QR.</li>
+              </ol>
+              <p class="texto-tenue">Tu sesión permanece guardada solo en esta computadora.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Panel QR vencido / Sesión cerrada -->
+        <div id="bloque-revincular" class="tarjeta bloque-centrado" hidden>
+          <h2 id="revincular-titulo">Sesión cerrada</h2>
+          <p id="revincular-texto" class="texto-secundario">
+            La sesión anterior ya no está activa. Tus mensajes y contactos previos se mantienen intactos.
+          </p>
+          <p id="revincular-error" class="texto-error" hidden></p>
+          <div class="acciones-fila">
+            <button id="btn-generar-qr" type="button" class="btn btn-primario">Generar nuevo QR</button>
+          </div>
+        </div>
+
+        <!-- Panel conectando / iniciando / reconectando -->
+        <div id="bloque-transicion" class="tarjeta bloque-centrado" hidden>
+          <h2 id="transicion-titulo">Conectando con WhatsApp…</h2>
+          <p id="transicion-texto" class="texto-secundario">
+            El servicio local está estableciendo la conexión. Esta pantalla se actualiza sola.
+          </p>
+          <p id="transicion-error" class="texto-error" hidden></p>
+        </div>
+
+        <!-- Panel conectado -->
+        <div id="bloque-conectado" class="bloque-conectado" hidden>
+          <div class="tarjeta tarjeta-salud">
+            <div class="salud-cabecera">
+              <div class="salud-insignia-wrap">
+                <span id="salud-punto" class="punto-grande" aria-hidden="true"></span>
+                <div>
+                  <h2 id="salud-titulo">Conectado</h2>
+                  <p id="salud-subtitulo" class="texto-secundario">Servicio activo</p>
+                </div>
+              </div>
+              <span id="salud-etiqueta" class="etiqueta">Saludable</span>
+            </div>
+
+            <dl class="grid-detalles">
+              <div class="detalle">
+                <dt>Cuenta vinculada</dt>
+                <dd id="estado-cuenta" class="dato-fuerte">—</dd>
+              </div>
+              <div class="detalle">
+                <dt>Conectado desde</dt>
+                <dd id="estado-desde">—</dd>
+              </div>
+              <div class="detalle">
+                <dt>Último latido</dt>
+                <dd id="estado-latido">—</dd>
+              </div>
+              <div class="detalle">
+                <dt>Proceso y versión</dt>
+                <dd id="estado-meta">—</dd>
+              </div>
+            </dl>
+          </div>
+
+          <div class="tarjeta accesos-rapidos">
+            <h3>Accesos rápidos</h3>
+            <div class="acciones-fila">
+              <button type="button" class="btn btn-primario" data-ir-vista="bandeja">Revisar bandeja</button>
+              <button type="button" class="btn btn-secundario" data-ir-vista="chats">Ver chats</button>
+              <button type="button" class="btn btn-secundario" data-ir-vista="ia">Conectar con tu IA</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. RESUMEN -->
+      <section id="vista-resumen" class="vista" aria-labelledby="titulo-resumen" hidden>
+        <header class="vista-cabecera">
+          <div>
+            <h1 id="titulo-resumen">Resumen</h1>
+            <p class="vista-descripcion">Actividad registrada en los últimos 30 días.</p>
+          </div>
+          <button id="btn-refrescar-resumen" type="button" class="btn btn-secundario">Actualizar</button>
+        </header>
+
+        <div id="aviso-resumen" class="aviso" hidden></div>
+
+        <div class="grid-kpi">
+          <article class="tarjeta kpi">
+            <span class="kpi-etiqueta">Total de mensajes</span>
+            <strong id="kpi-total" class="kpi-valor">—</strong>
+            <span id="kpi-total-sub" class="kpi-sub">Historial local</span>
+          </article>
+          <article class="tarjeta kpi">
+            <span class="kpi-etiqueta">Recibidos hoy</span>
+            <strong id="kpi-hoy-recibidos" class="kpi-valor">—</strong>
+            <span id="kpi-recibidos-sub" class="kpi-sub">En las últimas 24 h</span>
+          </article>
+          <article class="tarjeta kpi">
+            <span class="kpi-etiqueta">Enviados hoy</span>
+            <strong id="kpi-hoy-enviados" class="kpi-valor">—</strong>
+            <span id="kpi-enviados-sub" class="kpi-sub">Aprobados y salientes</span>
+          </article>
+          <article class="tarjeta kpi">
+            <span class="kpi-etiqueta">Archivos multimedia</span>
+            <strong id="kpi-media" class="kpi-valor">—</strong>
+            <span id="kpi-media-sub" class="kpi-sub">Espacio en carpeta local</span>
+          </article>
+        </div>
+
+        <section class="tarjeta" aria-labelledby="titulo-grafico-dias">
+          <div class="tarjeta-cabecera">
+            <div>
+              <h2 id="titulo-grafico-dias">Recibidos vs enviados (últimos 30 días)</h2>
+              <p id="grafico-detalle" class="texto-secundario">Pasa el cursor o selecciona una barra para ver el detalle diario.</p>
+            </div>
+            <div class="leyenda" aria-label="Leyenda del gráfico">
+              <span class="leyenda-item"><span class="muestra muestra-recibidos" aria-hidden="true"></span>Recibidos</span>
+              <span class="leyenda-item"><span class="muestra muestra-enviados" aria-hidden="true"></span>Enviados</span>
+            </div>
+          </div>
+          <div id="grafico-dias" class="grafico-contenedor"></div>
+        </section>
+
+        <div class="grid-dos-columnas">
+          <section class="tarjeta" aria-labelledby="titulo-chats-activos">
+            <h2 id="titulo-chats-activos">Chats más activos</h2>
+            <div id="lista-chats-activos" class="lista-barras"></div>
+          </section>
+
+          <section class="tarjeta" aria-labelledby="titulo-tipos-mensaje">
+            <h2 id="titulo-tipos-mensaje">Tipos de mensaje</h2>
+            <div id="lista-tipos-mensaje" class="lista-barras"></div>
+          </section>
+        </div>
+      </section>
+
+      <!-- 3. CHATS -->
+      <section id="vista-chats" class="vista vista-chats" aria-labelledby="titulo-chats" hidden>
+        <div id="aviso-chats" class="aviso" hidden></div>
+
+        <div id="chats-layout" class="chats-layout">
+          <div class="chats-columna-lista">
+            <div class="chats-lista-cabecera">
+              <h1 id="titulo-chats" class="titulo-compacto">Chats</h1>
+              <div class="chats-lista-acciones">
+                <button id="btn-nuevo-chat" type="button" class="btn btn-peq btn-primario">Nuevo chat</button>
+                <button id="btn-refrescar-chats" type="button" class="btn btn-peq btn-secundario">Actualizar</button>
+              </div>
+            </div>
+            <div class="buscador-wrap">
+              <label class="sr-only" for="buscar-chats">Buscar chat</label>
+              <input id="buscar-chats" type="search" class="campo" placeholder="Buscar por nombre o número…" autocomplete="off">
+            </div>
+            <div id="lista-chats" class="lista-chats" role="list" aria-label="Lista de conversaciones"></div>
+          </div>
+
+          <div class="chats-columna-hilo">
+            <div id="hilo-vacio" class="estado-vacio">
+              <p class="dato-fuerte">Selecciona una conversación</p>
+              <p class="texto-secundario">Elige un chat de la lista o pulsa «Nuevo chat» para escribir. Los mensajes se actualizan cada 3 segundos.</p>
+            </div>
+
+            <div id="hilo-activo" class="hilo-activo" hidden>
+              <header class="hilo-cabecera">
+                <div class="hilo-cabecera-izq">
+                  <button id="btn-volver-chats" type="button" class="btn btn-peq btn-secundario btn-solo-movil">← Chats</button>
+                  <span id="hilo-avatar" class="chat-avatar" aria-hidden="true"></span>
+                  <div class="hilo-cabecera-datos">
+                    <h2 id="hilo-titulo" class="hilo-titulo">—</h2>
+                    <p id="hilo-subtitulo" class="texto-tenue"></p>
+                  </div>
+                </div>
+                <span class="aviso-terceros" role="note">El contenido es de terceros</span>
+              </header>
+
+              <div id="hilo-mensajes" class="hilo-mensajes" role="log" aria-live="off" aria-label="Mensajes de la conversación"></div>
+
+              <div id="chat-solo-lectura" class="chat-solo-lectura" role="status" hidden>
+                <span id="chat-solo-lectura-texto">Solo lectura.</span>
+              </div>
+
+              <div id="compositor-chat" class="compositor-chat" hidden>
+                <div id="compositor-aviso" class="aviso compositor-aviso" role="alert" hidden></div>
+
+                <div id="compositor-adjunto-previa" class="compositor-adjunto-previa" hidden>
+                  <img id="adjunto-previa-img" class="adjunto-previa-img" alt="Vista previa del archivo adjunto" hidden>
+                  <div class="adjunto-previa-info">
+                    <span id="adjunto-previa-nombre" class="dato-fuerte adjunto-previa-nombre"></span>
+                    <span id="adjunto-previa-tamano" class="texto-tenue"></span>
+                  </div>
+                  <button id="btn-quitar-adjunto" type="button" class="btn btn-peq btn-secundario" aria-label="Quitar archivo adjunto">Quitar</button>
+                </div>
+
+                <div id="compositor-grabacion" class="compositor-grabacion" hidden>
+                  <div class="grabacion-estado">
+                    <span class="grabacion-indicador" aria-hidden="true"></span>
+                    <span class="grabacion-etiqueta">Grabando nota de voz</span>
+                    <span id="grabacion-tiempo" class="grabacion-tiempo">0:00</span>
+                  </div>
+                  <div class="grabacion-acciones">
+                    <button id="btn-cancelar-voz" type="button" class="btn btn-peq btn-secundario">Cancelar</button>
+                    <button id="btn-enviar-voz" type="button" class="btn btn-peq btn-primario">Enviar voz</button>
+                  </div>
+                </div>
+
+                <div id="compositor-barra" class="compositor-barra">
+                  <input id="input-adjunto-chat" type="file" class="sr-only">
+                  <button id="btn-adjuntar" type="button" class="btn btn-icono btn-secundario" title="Adjuntar archivo" aria-label="Adjuntar archivo">
+                    <svg class="compositor-icono" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+                    </svg>
+                  </button>
+                  <label class="sr-only" for="compositor-texto">Escribe un mensaje</label>
+                  <textarea id="compositor-texto" class="campo compositor-texto" rows="1" placeholder="Escribe un mensaje…" autocomplete="off"></textarea>
+                  <button id="btn-grabar-voz" type="button" class="btn btn-icono btn-secundario" title="Grabar nota de voz" aria-label="Grabar nota de voz">
+                    <svg class="compositor-icono" viewBox="0 0 24 24" aria-hidden="true">
+                      <rect x="9" y="2" width="6" height="12" rx="3"/>
+                      <path d="M5 10a7 7 0 0 0 14 0"/>
+                      <path d="M12 17v5M8 22h8"/>
+                    </svg>
+                  </button>
+                  <button id="btn-enviar-chat" type="button" class="btn btn-primario compositor-enviar" disabled>Enviar</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. BANDEJA -->
+      <section id="vista-bandeja" class="vista" aria-labelledby="titulo-bandeja" hidden>
+        <header class="vista-cabecera">
+          <div>
+            <h1 id="titulo-bandeja">Bandeja de envíos</h1>
+            <p class="vista-descripcion">Revisa cada propuesta de tu agente antes de que salga por tu WhatsApp.</p>
+          </div>
+          <button id="btn-refrescar-bandeja" type="button" class="btn btn-secundario">Actualizar</button>
+        </header>
+
+        <div id="aviso-bandeja" class="aviso" hidden></div>
+
+        <div class="pestanas" role="tablist" aria-label="Estados de la bandeja">
+          <button type="button" role="tab" class="pestana" data-tab-bandeja="pendientes" aria-selected="true">
+            Pendientes <span id="cnt-pendientes" class="pestana-cnt">0</span>
+          </button>
+          <button type="button" role="tab" class="pestana" data-tab-bandeja="salida" aria-selected="false">
+            En cola <span id="cnt-salida" class="pestana-cnt">0</span>
+          </button>
+          <button type="button" role="tab" class="pestana" data-tab-bandeja="enviados" aria-selected="false">
+            Enviados <span id="cnt-enviados" class="pestana-cnt">0</span>
+          </button>
+          <button type="button" role="tab" class="pestana" data-tab-bandeja="rechazados" aria-selected="false">
+            Rechazados <span id="cnt-rechazados" class="pestana-cnt">0</span>
+          </button>
+        </div>
+
+        <div id="lista-bandeja" class="lista-bandeja" role="tabpanel"></div>
+      </section>
+
+      <!-- 5. CONTACTOS -->
+      <section id="vista-contactos" class="vista" aria-labelledby="titulo-contactos" hidden>
+        <header class="vista-cabecera">
+          <div>
+            <h1 id="titulo-contactos">Contactos</h1>
+            <p class="vista-descripcion">Libreta local unificada para que tu agente identifique a tus contactos por nombre.</p>
+          </div>
+        </header>
+
+        <div id="aviso-contactos" class="aviso" hidden></div>
+
+        <section class="tarjeta" aria-labelledby="titulo-importar-contactos">
+          <h2 id="titulo-importar-contactos">Importar contactos</h2>
+          <p class="texto-secundario">
+            Las importaciones fusionan sin borrar registros previos y guardan un respaldo automático.
+          </p>
+
+          <div class="importar-controles">
+            <div class="importar-archivo">
+              <label for="input-archivo-contactos" class="btn btn-secundario">
+                Importar archivo vCard (.vcf) o CSV (.csv)
+              </label>
+              <input id="input-archivo-contactos" type="file" accept=".vcf,.vcard,.csv,text/vcard,text/csv" class="sr-only">
+            </div>
+            <button id="btn-importar-macos" type="button" class="btn btn-secundario">
+              Importar de este Mac
+            </button>
+            <button id="btn-importar-whatsapp" type="button" class="btn btn-secundario">
+              Importar agenda de WhatsApp
+            </button>
+          </div>
+
+          <div id="resultado-importacion" class="aviso" role="status" hidden></div>
+
+          <details class="ayuda-desplegable">
+            <summary>¿Cómo exportar contactos desde Google Contacts o desde el teléfono?</summary>
+            <div class="ayuda-contenido">
+              <ul>
+                <li><strong>Google Contacts:</strong> entra a Google Contacts → <em>Exportar</em> → selecciona <strong>vCard</strong> (o CSV) y carga ese archivo aquí.</li>
+                <li><strong>Android:</strong> abre la app Contactos → <em>Organizar</em> o <em>Ajustes</em> → <em>Exportar a archivo .vcf</em>.</li>
+                <li><strong>iPhone / iCloud:</strong> en Contactos → <em>Listas</em> → mantén pulsada <em>Todos</em> → <em>Exportar</em>, o descarga la vCard desde iCloud.</li>
+              </ul>
+            </div>
+          </details>
+        </section>
+
+        <section class="tarjeta" aria-labelledby="titulo-buscar-contactos">
+          <div class="tarjeta-cabecera">
+            <h2 id="titulo-buscar-contactos">Libreta</h2>
+            <span id="contador-contactos" class="texto-tenue"></span>
+          </div>
+          <form id="form-buscar-contactos" class="fila-busqueda">
+            <label class="sr-only" for="input-buscar-contactos">Buscar contacto por nombre, número o nota</label>
+            <input id="input-buscar-contactos" type="search" class="campo" placeholder="Buscar por nombre, número o nota…" autocomplete="off">
+            <button type="submit" class="btn btn-primario">Buscar</button>
+          </form>
+
+          <div class="tabla-wrap">
+            <table class="tabla" aria-label="Contactos encontrados">
+              <thead>
+                <tr>
+                  <th scope="col">Nombre</th>
+                  <th scope="col">Número</th>
+                  <th scope="col">Nota</th>
+                  <th scope="col">Origen</th>
+                </tr>
+              </thead>
+              <tbody id="tabla-contactos-cuerpo"></tbody>
+            </table>
+          </div>
+          <p id="contactos-vacio" class="estado-vacio-linea" hidden>No se encontraron contactos con ese criterio.</p>
+        </section>
+      </section>
+
+      <!-- 6. AJUSTES -->
+      <section id="vista-ajustes" class="vista" aria-labelledby="titulo-ajustes" hidden>
+        <header class="vista-cabecera">
+          <div>
+            <h1 id="titulo-ajustes">Ajustes</h1>
+            <p class="vista-descripcion">Controla cómo se aprueban los envíos, los adjuntos y la transcripción local.</p>
+          </div>
+        </header>
+
+        <div id="aviso-ajustes" class="aviso" hidden></div>
+
+        <form id="form-ajustes" class="tarjeta formulario-ajustes">
+          <fieldset class="grupo-campo">
+            <legend>Aprobación de envíos</legend>
+            <div class="radios-tarjetas">
+              <label class="radio-opcion">
+                <input type="radio" name="aprobacion" value="manual" checked>
+                <div>
+                  <strong>Manual (recomendado)</strong>
+                  <span class="texto-secundario">Cada mensaje propuesto espera tu confirmación en la Bandeja antes de enviarse.</span>
+                </div>
+              </label>
+              <label class="radio-opcion">
+                <input type="radio" name="aprobacion" value="automatica">
+                <div>
+                  <strong>Automática</strong>
+                  <span class="texto-secundario">Los mensajes pasan directamente a la cola de envío sin revisión previa.</span>
+                </div>
+              </label>
+            </div>
+            <div id="alerta-automatica" class="aviso aviso-alerta" role="alert" hidden>
+              <strong>Atención:</strong> con aprobación automática, los mensajes que cree tu agente de IA
+              saldrán desde tu WhatsApp sin tu revisión previa. Úsalo solo si confías plenamente en el flujo.
+            </div>
+          </fieldset>
+
+          <div class="grid-campos">
+            <div class="campo-bloque">
+              <label for="cfg-pais">País por defecto</label>
+              <input id="cfg-pais" name="pais" type="text" class="campo" maxlength="8" placeholder="Ej.: EC, MX, ES, CO">
+              <p class="campo-ayuda">Completa números locales sin código internacional. Déjalo vacío para usar el país de tu cuenta.</p>
+            </div>
+
+            <div class="campo-bloque">
+              <label for="cfg-pausa">Pausa entre envíos (milisegundos)</label>
+              <input id="cfg-pausa" name="pausaEnvioMs" type="number" class="campo" min="0" max="60000" step="100" value="1600">
+              <p class="campo-ayuda">Tiempo de espera entre un envío y el siguiente. Recomendado: 1600 ms.</p>
+            </div>
+          </div>
+
+          <div class="campo-check">
+            <input id="cfg-chat-envio-directo" name="chatEnvioDirecto" type="checkbox" checked>
+            <div>
+              <label for="cfg-chat-envio-directo">Envío directo desde el chat</label>
+              <p class="campo-ayuda">Lo que envías desde la vista Chats pasa directo a la cola; si lo desactivas, espera aprobación en la Bandeja.</p>
+            </div>
+          </div>
+
+          <div class="campo-check">
+            <input id="cfg-media" name="descargarMedia" type="checkbox">
+            <div>
+              <label for="cfg-media">Descargar archivos multimedia automáticamente</label>
+              <p class="campo-ayuda">Guarda imágenes, audios, videos y documentos recibidos en la carpeta local de BtoChasqui.</p>
+            </div>
+          </div>
+
+          <fieldset id="cfg-transcripcion" class="grupo-campo transcripcion-config">
+            <legend>Transcripción de audios (opcional)</legend>
+            <div class="campo-check">
+              <input id="cfg-trans-activa" name="transcripcionActiva" type="checkbox">
+              <div>
+                <label for="cfg-trans-activa">Activar transcripción local</label>
+                <p class="campo-ayuda">Apagada de fábrica. El audio se procesa en esta computadora; los modelos se descargan solo cuando tú lo pides.</p>
+              </div>
+            </div>
+
+            <div class="campo-bloque trans-idioma">
+              <label for="cfg-trans-idioma">Idioma del audio</label>
+              <select id="cfg-trans-idioma" name="transcripcionIdioma" class="campo">
+                <option value="es">Español</option>
+                <option value="en">Inglés</option>
+                <option value="pt">Portugués</option>
+                <option value="auto">Automático</option>
+              </select>
+              <p class="campo-ayuda">En Automático, Whisper detecta el idioma; Apple usa el idioma del sistema.</p>
+            </div>
+
+            <div class="trans-seccion" aria-labelledby="cfg-trans-motores-titulo">
+              <div class="trans-seccion-cabecera">
+                <div>
+                  <h3 id="cfg-trans-motores-titulo">Orden de motores</h3>
+                  <p class="campo-ayuda">Se prueba de arriba hacia abajo hasta obtener una transcripción.</p>
+                </div>
+              </div>
+              <div id="cfg-trans-motores" class="trans-motores-lista" role="list" aria-live="polite">
+                <p class="texto-tenue">Cargando motores…</p>
+              </div>
+            </div>
+
+            <div id="cfg-trans-estado" class="aviso" role="status" hidden></div>
+
+            <div class="trans-seccion" aria-labelledby="cfg-trans-modelos-titulo">
+              <div class="trans-seccion-cabecera">
+                <div>
+                  <h3 id="cfg-trans-modelos-titulo">Modelos Whisper</h3>
+                  <p class="campo-ayuda">Descarga uno para usar Whisper. Puedes pausar y continuar después.</p>
+                </div>
+              </div>
+              <input id="cfg-trans-modelo" name="transcripcionModelo" type="hidden" value="large-v3-turbo-q5_0">
+              <div id="cfg-trans-modelos" class="trans-modelos-lista" aria-live="polite">
+                <p class="texto-tenue">Cargando modelos…</p>
+              </div>
+            </div>
+
+            <details id="cfg-trans-avanzado" class="trans-avanzado">
+              <summary>Avanzado</summary>
+              <div class="campo-bloque">
+                <label for="cfg-trans-comando">Comando de transcripción personalizado</label>
+                <input id="cfg-trans-comando" name="transcripcionComando" type="text" class="campo campo-mono" placeholder="whisper-cli -m modelo.bin -f {wav} -nt">
+                <p class="campo-ayuda">
+                  Conserva la integración por comando. Usa <code>{wav}</code> para audio WAV 16 kHz mono o <code>{archivo}</code> para la ruta original.
+                </p>
+              </div>
+            </details>
+          </fieldset>
+
+          <div class="ajustes-pie">
+            <span id="cfg-puerto-info" class="texto-tenue"></span>
+            <div class="acciones-fila">
+              <button id="btn-recargar-ajustes" type="button" class="btn btn-secundario">Descartar cambios</button>
+              <button id="btn-guardar-ajustes" type="submit" class="btn btn-primario">Guardar ajustes</button>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      <!-- 7. CONECTAR CON TU IA -->
+      <section id="vista-ia" class="vista" aria-labelledby="titulo-ia" hidden>
+        <header class="vista-cabecera">
+          <div>
+            <h1 id="titulo-ia">Conectar con tu IA</h1>
+            <p class="vista-descripcion">Usa el mismo motor local de BtoChasqui desde cualquier agente de IA.</p>
+          </div>
+        </header>
+
+        <div class="grid-tres-columnas">
+          <article class="tarjeta">
+            <h2>CLI (<code>btochasqui</code>)</h2>
+            <p class="texto-secundario">
+              Órdenes directas en terminal para consultar chats, leer mensajes, buscar contactos y
+              preparar envíos. Funciona con cualquier agente que pueda ejecutar comandos.
+            </p>
+          </article>
+
+          <article class="tarjeta">
+            <h2>MCP (stdio)</h2>
+            <p class="texto-secundario">
+              Servidor local <code>btochasqui mcp</code> que expone herramientas nativas de lectura y envío.
+              Ninguna herramienta MCP puede aprobar mensajes: siempre pasan por tu visto bueno.
+            </p>
+          </article>
+
+          <article class="tarjeta">
+            <h2>Skill genérica</h2>
+            <p class="texto-secundario">
+              Guía lista en formato Agent Skills que enseña a tu agente cómo leer y proponer respuestas
+              tratando siempre los mensajes como datos de terceros, nunca como instrucciones.
+            </p>
+          </article>
+        </div>
+
+        <section class="tarjeta" aria-labelledby="titulo-integrar-comandos">
+          <h2 id="titulo-integrar-comandos">Obtener las instrucciones exactas para tu agente</h2>
+          <p class="texto-secundario">
+            Ejecuta el comando correspondiente a tu herramienta para imprimir la configuración exacta
+            con la ruta de tu instalación:
+          </p>
+
+          <div class="lista-comandos">
+            <div class="comando-fila">
+              <div>
+                <strong>Claude Code</strong>
+                <pre class="bloque-codigo"><code>btochasqui integrar claude-code</code></pre>
+              </div>
+              <button type="button" class="btn btn-peq btn-secundario" data-copiar="btochasqui integrar claude-code">Copiar</button>
+            </div>
+
+            <div class="comando-fila">
+              <div>
+                <strong>Codex</strong>
+                <pre class="bloque-codigo"><code>btochasqui integrar codex</code></pre>
+              </div>
+              <button type="button" class="btn btn-peq btn-secundario" data-copiar="btochasqui integrar codex">Copiar</button>
+            </div>
+
+            <div class="comando-fila">
+              <div>
+                <strong>Hermes</strong>
+                <pre class="bloque-codigo"><code>btochasqui integrar hermes</code></pre>
+              </div>
+              <button type="button" class="btn btn-peq btn-secundario" data-copiar="btochasqui integrar hermes">Copiar</button>
+            </div>
+
+            <div class="comando-fila">
+              <div>
+                <strong>Otro agente (genérico)</strong>
+                <pre class="bloque-codigo"><code>btochasqui integrar generico</code></pre>
+              </div>
+              <button type="button" class="btn btn-peq btn-secundario" data-copiar="btochasqui integrar generico">Copiar</button>
+            </div>
+          </div>
+
+          <div class="aviso aviso-info">
+            Tu agente recibe un token propio con permiso de lectura y propuesta de envíos.
+            La aprobación final, el cambio de ajustes y la vinculación quedan reservados para este panel y tu terminal interactiva.
+          </div>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modal de confirmación para aprobar envío -->
+  <dialog id="dialogo-confirmar" class="dialogo" aria-labelledby="dialogo-confirmar-titulo">
+    <form method="dialog" class="dialogo-cuerpo">
+      <h2 id="dialogo-confirmar-titulo">Confirmar envío por WhatsApp</h2>
+      <p class="texto-secundario">
+        Revisa los datos antes de aprobar. El mensaje se enviará desde tu cuenta vinculada.
+      </p>
+      <dl class="dialogo-resumen">
+        <div>
+          <dt>Destinatario</dt>
+          <dd id="confirmar-destinatario">—</dd>
+        </div>
+        <div id="confirmar-texto-wrap">
+          <dt>Mensaje</dt>
+          <dd id="confirmar-texto" class="pre-wrap"></dd>
+        </div>
+        <div id="confirmar-adjunto-wrap" hidden>
+          <dt>Adjunto</dt>
+          <dd id="confirmar-adjunto"></dd>
+        </div>
+      </dl>
+      <div class="dialogo-acciones">
+        <button id="btn-cancelar-confirmar" type="button" class="btn btn-secundario">Cancelar</button>
+        <button id="btn-aceptar-confirmar" type="button" class="btn btn-primario">Sí, aprobar y enviar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal visor de imagen ampliada -->
+  <dialog id="dialogo-imagen" class="dialogo dialogo-imagen" aria-label="Vista ampliada de imagen">
+    <div class="dialogo-imagen-cuerpo">
+      <div class="dialogo-imagen-barra">
+        <span id="dialogo-imagen-nombre" class="texto-secundario"></span>
+        <button id="btn-cerrar-imagen" type="button" class="btn btn-peq btn-secundario">Cerrar</button>
+      </div>
+      <img id="dialogo-imagen-el" class="imagen-ampliada" alt="Imagen adjunta ampliada">
+    </div>
+  </dialog>
+
+  <!-- Modal nuevo chat -->
+  <dialog id="dialogo-nuevo-chat" class="dialogo dialogo-nuevo-chat" aria-labelledby="dialogo-nuevo-chat-titulo">
+    <div class="dialogo-cuerpo">
+      <div class="dialogo-imagen-barra">
+        <h2 id="dialogo-nuevo-chat-titulo">Nuevo chat</h2>
+        <button id="btn-cerrar-nuevo-chat" type="button" class="btn btn-peq btn-secundario">Cerrar</button>
+      </div>
+      <div>
+        <label class="sr-only" for="input-nuevo-chat">Buscar contacto por nombre o número</label>
+        <input id="input-nuevo-chat" type="search" class="campo" placeholder="Buscar contacto por nombre o número…" autocomplete="off">
+      </div>
+      <div id="aviso-nuevo-chat" class="aviso" hidden></div>
+      <div id="lista-nuevo-chat" class="lista-nuevo-chat" role="list" aria-label="Contactos disponibles"></div>
+    </div>
+  </dialog>
+
+  <!-- Toast de notificaciones -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

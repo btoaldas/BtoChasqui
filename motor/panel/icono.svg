@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="BtoChasqui">
+  <rect x="4" y="4" width="56" height="56" rx="16" fill="#146c43"/>
+  <path d="M18 22.5C18 19.46 20.46 17 23.5 17H40.5C43.54 17 46 19.46 46 22.5V35.5C46 38.54 43.54 41 40.5 41H28.5L20.5 47.5C19.45 48.35 18 47.6 18 46.25V22.5Z" fill="#ffffff"/>
+  <path d="M25 29.5L30.5 24M25 29.5L30.5 35M25 29.5H39" stroke="#146c43" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <circle cx="40.5" cy="24.5" r="2.2" fill="#2ea86f"/>
+</svg>
