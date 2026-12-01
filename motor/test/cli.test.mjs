@@ -118,7 +118,7 @@ test('005: CLI contactos agregar, editar, exportar (stdout y archivo wx 0600) y 
   assert.match(ayuda.stdout, /contactos exportar/);
   assert.match(ayuda.stdout, /desvincular/);
   const ver = await btochasqui(['--version'], home);
-  assert.equal(ver.stdout.trim(), '0.4.0');
+  assert.equal(ver.stdout.trim(), JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
 });
 
 test('005: CLI desvincular exige TTY, servicio vivo y confirmación escrita', async t => {

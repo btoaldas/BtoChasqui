@@ -962,3 +962,38 @@ test('005: desvincular sin conexión o con logout fallido no aparta la sesión (
     } finally { await s.detener(); }
   }
 });
+
+test('versión de WA Web: usa la vigente, la guarda al conectar y, si la consulta falla, usa la última que funcionó', async () => {
+  const home = tmp(); const r = d.prepararHome(home);
+  fs.mkdirSync(r.sesion, { recursive: true });
+  fs.writeFileSync(path.join(r.sesion, 'creds.json'), '{"v":1}');
+  const pedidas = []; const sockets = [];
+  const crearSocket = async (_dir, opciones = {}) => { pedidas.push(opciones.version); const k = falsoSocket(); sockets.push(k); return k; };
+  const registro = () => fs.readFileSync(path.join(home, 'registro.jsonl'), 'utf8');
+  const guardada = path.join(home, 'wa-version.json');
+
+  // 1) La consulta responde: se usa la vigente y, al conectar, queda guardada.
+  let s = await iniciar(home, { crearSocket, obtenerVersionWa: async () => [2, 3000, 111] });
+  try {
+    assert.deepEqual(pedidas.at(-1), [2, 3000, 111]);
+    assert.match(registro(), /"evento":"version_wa","version":"2\.3000\.111","origen":"vigente"/);
+    assert.equal(fs.existsSync(guardada), false, 'no se guarda antes de conectar');
+    abrir(sockets.at(-1));
+    assert.deepEqual(JSON.parse(fs.readFileSync(guardada, 'utf8')).version, [2, 3000, 111]);
+  } finally { await s.detener(); }
+
+  // 2) La consulta falla: se usa la última que funcionó.
+  s = await iniciar(home, { crearSocket, obtenerVersionWa: async () => { throw new Error('sin red'); } });
+  try {
+    assert.deepEqual(pedidas.at(-1), [2, 3000, 111]);
+    assert.match(registro(), /"origen":"guardada"/);
+  } finally { await s.detener(); }
+
+  // 3) Falla y no hay ninguna guardada: la de fábrica (sin version).
+  fs.rmSync(guardada);
+  s = await iniciar(home, { crearSocket, obtenerVersionWa: async () => { throw new Error('sin red'); } });
+  try {
+    assert.equal(pedidas.at(-1), undefined);
+    assert.match(registro(), /"origen":"fabrica"/);
+  } finally { await s.detener(); }
+});

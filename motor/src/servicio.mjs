@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import pino from 'pino';
-import { makeWASocket, useMultiFileAuthState, downloadMediaMessage, DisconnectReason } from '@whiskeysockets/baileys';
+import { makeWASocket, useMultiFileAuthState, downloadMediaMessage, DisconnectReason, fetchLatestWaWebVersion } from '@whiskeysockets/baileys';
 import {
   prepararHome, rutas, tomarCandado, refrescarCandado, liberarCandado, escribirEstado,
   escribirJsonAtomico, leerConfig, validarTrabajo, moverTrabajo, listarBandeja, anotarRegistro,
@@ -103,9 +103,17 @@ async function convertirAudio(entrada, salida) {
   }
 }
 
-async function crearSocketBaileys(dirSesion) {
+// WhatsApp rechaza con 405 una versión de WA Web vencida: la que trae Baileys envejece.
+async function versionVigenteWa() {
+  const r = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10_000) });
+  if (!r?.isLatest || !Array.isArray(r.version)) throw new Error('version_wa_no_obtenida');
+  return r.version;
+}
+
+async function crearSocketBaileys(dirSesion, { version } = {}) {
   const { state, saveCreds } = await useMultiFileAuthState(dirSesion);
   const sock = makeWASocket({
+    ...(version ? { version } : {}),
     auth: state,
     logger: pino({ level: 'silent' }),
     browser: ['BtoChasqui', 'Desktop', '1.0'],
@@ -150,6 +158,8 @@ export function protegerRegistros(home) {
 export async function iniciarServicio({
   home, hastaVincular = false, alQr, crearSocket = crearSocketBaileys,
   descargarMedia = descargarDeBaileys, conApi = true, tiempos = {},
+  // Con un socket inyectado (pruebas) no se sale a la red salvo que se inyecte también esto.
+  obtenerVersionWa = crearSocket === crearSocketBaileys ? versionVigenteWa : null,
 } = {}) {
   const T = { ...TIEMPOS_DEFECTO, ...tiempos };
   const r = prepararHome(home);
@@ -163,6 +173,7 @@ export async function iniciarServicio({
   let sock = null;
   let estado = '';
   let conectado = false;
+  let versionEnUso; // versión de WA Web con la que se abrió el socket actual
   let detenido = false;
   let pausado = false;
   let intentos = 0; // cierres seguidos: la espera de reconexión crece con ellos
@@ -198,8 +209,23 @@ export async function iniciarServicio({
     if (detenido || pausado) return;
     clearTimeout(temporizadorReconexion);
     poner({ estado: 'conectando' });
+    // Vigente si WhatsApp responde; si no, la última que funcionó; si no, la de fábrica.
+    const rutaVersion = path.join(h, 'wa-version.json');
+    let version, origen;
+    try {
+      if (!obtenerVersionWa) throw new Error('sin_consulta');
+      version = await obtenerVersionWa(); origen = 'vigente';
+    }
+    catch {
+      const guardada = leerJson(rutaVersion, null)?.version;
+      if (Array.isArray(guardada) && guardada.length === 3) { version = guardada; origen = 'guardada'; }
+      else origen = 'fabrica';
+    }
+    versionEnUso = version;
+    anotarRegistro({ evento: 'version_wa', version: version ? version.join('.') : null, origen }, h);
+    if (detenido || pausado) return;
     let s;
-    try { s = await crearSocket(r.sesion); }
+    try { s = await crearSocket(r.sesion, { version }); }
     catch (e) {
       anotarRegistro({ evento: 'error_abriendo_socket', error: String(e?.message || e) }, h);
       return reconectar('error_abriendo_socket');
@@ -244,6 +270,10 @@ export async function iniciarServicio({
   function alAbrir(s) {
     conectado = true;
     intentos = 0;
+    if (versionEnUso) {
+      try { escribirJsonAtomico(path.join(h, 'wa-version.json'), { version: versionEnUso, ts: new Date().toISOString() }); }
+      catch (e) { anotarRegistro({ evento: 'error_guardar_version_wa', error: String(e?.message || e) }, h); }
+    }
     fs.rmSync(r.qr, { force: true });
     const cuenta = cuentaDe(s.user?.id);
     poner({ estado: 'conectado', cuenta, conectadoDesde: new Date().toISOString() });
