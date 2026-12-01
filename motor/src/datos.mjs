@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-export const VERSION = '0.4.1';
+export const VERSION = '0.5.0';
 const ES_WINDOWS = process.platform === 'win32';
 
 const MOTORES_VALIDOS = Object.freeze(['whisper', 'apple', 'comando']);
@@ -27,10 +27,14 @@ export const CONFIG_DEFECTO = Object.freeze({
   }),
   chat: { envioDirecto: true },
   grupos: Object.freeze({ permitirEnvio: false }),
+  // Versión de WA Web: 'auto' (la vigente que dice WhatsApp) o una fija "a.b.c".
+  whatsapp: Object.freeze({ versionWa: 'auto', actualizarBaileys: 'preguntar' }),
+  actualizaciones: Object.freeze({ avisar: false }),
 });
 
 const CARPETAS_BANDEJA = ['pendientes', 'salida', 'enviados', 'rechazados'];
 const RE_ID = /^\d{8}-\d{6}-[0-9a-f]{6}$/;
+export const RE_VERSION_WA = /^\d+\.\d+\.\d+$/;
 export const RE_JID_GRUPO = /^\d{5,25}(-\d{5,15})?@g\.us$/;
 
 export function homeDefecto() {
@@ -45,6 +49,7 @@ export function rutas(home = homeDefecto()) {
     config: path.join(h, 'config.json'),
     sesion: path.join(h, 'sesion'),
     estado: path.join(h, 'estado.json'),
+    baileysActiva: path.join(h, 'baileys-activa.json'), // qué Baileys cargó el servicio (ficha 006)
     lock: path.join(h, 'servicio.lock'),
     qr: path.join(h, 'qr.txt'),
     mensajes: path.join(h, 'mensajes.jsonl'),
@@ -120,6 +125,8 @@ export function leerConfig(home = homeDefecto()) {
     transcripcion: { ...CONFIG_DEFECTO.transcripcion, ...t, orden },
     chat: { ...CONFIG_DEFECTO.chat, ...(leida.chat || {}) },
     grupos: { ...CONFIG_DEFECTO.grupos, ...(leida.grupos || {}) },
+    whatsapp: { ...CONFIG_DEFECTO.whatsapp, ...(leida.whatsapp || {}) },
+    actualizaciones: { ...CONFIG_DEFECTO.actualizaciones, ...(leida.actualizaciones || {}) },
   };
 }
 
@@ -146,6 +153,12 @@ function validarConfig(c) {
   }
   if (typeof c.chat?.envioDirecto !== 'boolean') throw new Error('config_invalida: chat');
   if (typeof c.grupos?.permitirEnvio !== 'boolean') throw new Error('config_invalida: grupos');
+  const w = c.whatsapp;
+  if (w?.versionWa !== 'auto' && !(typeof w?.versionWa === 'string' && RE_VERSION_WA.test(w.versionWa))) {
+    throw new Error('config_invalida: whatsapp.versionWa');
+  }
+  if (!['preguntar', 'nunca'].includes(w?.actualizarBaileys)) throw new Error('config_invalida: whatsapp.actualizarBaileys');
+  if (typeof c.actualizaciones?.avisar !== 'boolean') throw new Error('config_invalida: actualizaciones');
 }
 
 export function guardarConfig(cambios, home = homeDefecto()) {
@@ -177,6 +190,22 @@ export function guardarConfig(cambios, home = homeDefecto()) {
     const desconocidasGrupos = Object.keys(cambios.grupos).filter(k => !Object.hasOwn(CONFIG_DEFECTO.grupos, k));
     if (desconocidasGrupos.length) throw new Error(`config_invalida: grupos.${desconocidasGrupos.join(', ')}`);
     nueva.grupos = { ...actual.grupos, ...cambios.grupos };
+  }
+  if (cambios?.whatsapp !== undefined) {
+    if (!cambios.whatsapp || typeof cambios.whatsapp !== 'object' || Array.isArray(cambios.whatsapp)) {
+      throw new Error('config_invalida: whatsapp');
+    }
+    const desconocidasWa = Object.keys(cambios.whatsapp).filter(k => !Object.hasOwn(CONFIG_DEFECTO.whatsapp, k));
+    if (desconocidasWa.length) throw new Error(`config_invalida: whatsapp.${desconocidasWa.join(', ')}`);
+    nueva.whatsapp = { ...actual.whatsapp, ...cambios.whatsapp };
+  }
+  if (cambios?.actualizaciones !== undefined) {
+    if (!cambios.actualizaciones || typeof cambios.actualizaciones !== 'object' || Array.isArray(cambios.actualizaciones)) {
+      throw new Error('config_invalida: actualizaciones');
+    }
+    const desconocidasNov = Object.keys(cambios.actualizaciones).filter(k => !Object.hasOwn(CONFIG_DEFECTO.actualizaciones, k));
+    if (desconocidasNov.length) throw new Error(`config_invalida: actualizaciones.${desconocidasNov.join(', ')}`);
+    nueva.actualizaciones = { ...actual.actualizaciones, ...cambios.actualizaciones };
   }
   validarConfig(nueva);
   escribirJsonAtomico(rutas(home).config, nueva);

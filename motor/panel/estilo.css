@@ -620,6 +620,72 @@ code {
 }
 
 /* 1. Estado / QR */
+.compatibilidad-whatsapp {
+  min-width: 0;
+}
+
+.compatibilidad-cabecera {
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.compatibilidad-cabecera > div {
+  min-width: 0;
+}
+
+.versiones-conexion {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 18px;
+  margin-top: 5px;
+  color: var(--texto-secundario);
+  font-variant-numeric: tabular-nums;
+}
+
+.versiones-conexion p,
+.aviso-actualizacion-baileys p,
+.compatibilidad-progreso p {
+  overflow-wrap: anywhere;
+}
+
+.aviso-actualizacion-baileys,
+.compatibilidad-progreso {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.notas-actualizacion {
+  white-space: pre-wrap;
+  color: var(--texto-secundario);
+}
+
+.compatibilidad-progreso {
+  padding: 11px 14px;
+  border: 1px solid var(--info-borde);
+  border-radius: var(--radio-peq);
+  background: var(--info-fondo);
+}
+
+.compatibilidad-progreso-sano {
+  border-color: var(--acento-borde);
+  background: var(--sano-fondo);
+}
+
+.compatibilidad-progreso-error {
+  border-color: var(--peligro-borde);
+  background: var(--peligro-fondo);
+  color: var(--peligro);
+}
+
+.compatibilidad-acciones:has(.btn[hidden]) {
+  display: none;
+}
+
 .qr-columnas {
   display: grid;
   grid-template-columns: 284px minmax(0, 1fr);
@@ -2021,6 +2087,15 @@ code {
   border-top: 1px solid var(--borde);
 }
 
+.conexion-whatsapp-config {
+  padding-top: 18px;
+  border-top: 1px solid var(--borde);
+}
+
+.conexion-opcion {
+  max-width: 440px;
+}
+
 .transcripcion-config {
   padding-top: 18px;
   border-top: 1px solid var(--borde);
@@ -2440,5 +2515,19 @@ code {
 
   .compositor-barra {
     gap: 6px;
+  }
+}
+
+@media (max-width: 540px) {
+  .compatibilidad-cabecera {
+    align-items: stretch;
+  }
+
+  .compatibilidad-cabecera > .btn {
+    width: 100%;
+  }
+
+  .aviso-actualizacion-baileys .acciones-fila .btn {
+    flex: 1 1 150px;
   }
 }

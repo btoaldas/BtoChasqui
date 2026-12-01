@@ -181,3 +181,40 @@ test('005: config.grupos.permitirEnvio es false por defecto, validado y controla
   const humanoPend = d.crearTrabajoDesdeBytes({ to: grupo, text: 'espera' }, { origen: 'panel-chat', home: h, humano: true });
   assert.equal(humanoPend.estado, 'pendiente', 'humano a grupo sigue envioDirecto=false');
 });
+
+test('006: config.whatsapp y config.actualizaciones — por defecto, cambios válidos y rechazo de claves o valores malos', () => {
+  const h = tmpHome(); d.prepararHome(h);
+  assert.deepEqual(d.leerConfig(h).whatsapp, { versionWa: 'auto', actualizarBaileys: 'preguntar' });
+  assert.deepEqual(d.leerConfig(h).actualizaciones, { avisar: false });
+  assert.equal(d.rutas(h).baileysActiva, path.join(h, 'baileys-activa.json'));
+
+  d.guardarConfig({ whatsapp: { versionWa: '2.3000.111' }, actualizaciones: { avisar: true } }, h);
+  const c = d.leerConfig(h);
+  assert.deepEqual(c.whatsapp, { versionWa: '2.3000.111', actualizarBaileys: 'preguntar' }, 'lo no cambiado se conserva');
+  assert.deepEqual(c.actualizaciones, { avisar: true });
+  d.guardarConfig({ whatsapp: { versionWa: 'auto', actualizarBaileys: 'nunca' } }, h);
+  assert.deepEqual(d.leerConfig(h).whatsapp, { versionWa: 'auto', actualizarBaileys: 'nunca' });
+
+  // versionWa solo admite 'auto' o una versión de tres números.
+  for (const versionWa of ['2.3000', '2.3000.111.5', 'v2.3000.111', '2.3000.111 ', 2, null, '']) {
+    assert.throws(() => d.guardarConfig({ whatsapp: { versionWa } }, h), /config_invalida: whatsapp/, String(versionWa));
+  }
+  assert.throws(() => d.guardarConfig({ whatsapp: { actualizarBaileys: 'si' } }, h), /config_invalida: whatsapp/);
+  assert.throws(() => d.guardarConfig({ whatsapp: { otra: 1 } }, h), /config_invalida: whatsapp\.otra/);
+  assert.throws(() => d.guardarConfig({ whatsapp: 'auto' }, h), /config_invalida: whatsapp$/);
+  assert.throws(() => d.guardarConfig({ whatsapp: null }, h), /config_invalida: whatsapp$/);
+  assert.throws(() => d.guardarConfig({ actualizaciones: { avisar: 'si' } }, h), /config_invalida: actualizaciones/);
+  assert.throws(() => d.guardarConfig({ actualizaciones: { otra: true } }, h), /config_invalida: actualizaciones\.otra/);
+  assert.throws(() => d.guardarConfig({ actualizaciones: true }, h), /config_invalida: actualizaciones$/);
+  // tras los rechazos, la última config válida sigue intacta
+  assert.deepEqual(d.leerConfig(h).whatsapp, { versionWa: 'auto', actualizarBaileys: 'nunca' });
+
+  // Una config anterior a la 006, sin esas claves, se lee con los valores por defecto.
+  const vieja = JSON.parse(fs.readFileSync(d.rutas(h).config, 'utf8'));
+  delete vieja.whatsapp; delete vieja.actualizaciones;
+  fs.writeFileSync(d.rutas(h).config, JSON.stringify(vieja));
+  assert.deepEqual(d.leerConfig(h).whatsapp, { versionWa: 'auto', actualizarBaileys: 'preguntar' });
+  assert.deepEqual(d.leerConfig(h).actualizaciones, { avisar: false });
+  d.guardarConfig({ pais: 'EC' }, h); // y sigue pudiendo guardarse
+  assert.equal(d.leerConfig(h).pais, 'EC');
+});

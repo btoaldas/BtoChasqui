@@ -7,6 +7,10 @@ import os from 'node:os';
 import path from 'node:path';
 import * as d from '../src/datos.mjs';
 import { iniciarServicio, TIEMPOS_DEFECTO } from '../src/servicio.mjs';
+import { cargarBaileys, leerPuntero } from '../src/baileys.mjs';
+import {
+  clavesDePrueba, huella, huellaDe, tgzDePaquete, paqueteFalso, fuenteFalsa, moduloDesdeFuente, servidor, entradaDe,
+} from './apoyo-baileys.mjs';
 
 // Pruebas sin red: socket falso, carpeta de datos temporal y datos inventados
 // (ningún número, LID, grupo ni id de aquí es real). Nunca conApi: true.
@@ -15,6 +19,10 @@ const ES_WINDOWS = process.platform === 'win32';
 const TS = 1795900000;
 const FECHA = new Date(TS * 1000).toISOString().replace(/[:.]/g, '');
 const CONTACTO = '593990000001@s.whatsapp.net';
+const MOTOR = d.VERSION.split('.').slice(0, 2).join('.'); // la línea del motor que casa con el manifiesto
+const NUEVA = '7.0.0-rc99'; // la Baileys «nueva» que ofrece el manifiesto de las pruebas
+const MARCA_FABRICA = 'fabrica-falsa@7.0.0-rc14';
+const MARCA_NUEVA = `@whiskeysockets/baileys@${NUEVA}`;
 const tmpEn = prefijo => fs.mkdtempSync(path.join(os.tmpdir(), prefijo));
 const tmp = () => tmpEn('btochasqui-servicio-');
 const dormir = ms => new Promise(resolver => setTimeout(resolver, ms));
@@ -70,7 +78,14 @@ function fabrica(opciones = {}) {
 
 // Tiempos acortados para que la prueba sea corta; la espera de reconexión real se prueba aparte.
 const RAPIDO = { latidoMs: 40, bandejaMs: 30, vinculadoMs: 150, esperaBaseMs: 30, esperaMaximaMs: 120 };
-const iniciar = (home, extra = {}) => iniciarServicio({ home, conApi: false, tiempos: RAPIDO, ...extra });
+// La Baileys «de fábrica» de estas pruebas es un módulo falso en memoria: cargar la real
+// abriría red en cuanto el servicio hiciera un socket sin `crearSocket` inyectado.
+const FABRICA = { modulo: await moduloDesdeFuente(fuenteFalsa('fabrica-falsa', '7.0.0-rc14')), version: '7.0.0-rc14', origen: 'fabrica', dir: null };
+const iniciar = (home, extra = {}) => iniciarServicio({ home, conApi: false, tiempos: RAPIDO, importarBaileys: async () => FABRICA, ...extra });
+// Sockets que abren las Baileys falsas (cada makeWASocket falso los deja en globalThis).
+const socketsFalsos = () => globalThis.__btochasquiSocketsDePrueba ?? [];
+// assert.rejects casa una RegExp contra String(error) («Error: …»): el código exacto se compara así.
+const conError = mensaje => e => e?.message === mensaje;
 const abrir = sock => {
   sock.ev.emit('connection.update', { connection: 'connecting', receivedPendingNotifications: false, qr: undefined });
   sock.ev.emit('connection.update', { connection: 'open' });
@@ -137,9 +152,10 @@ const GUION_SEGUNDO_SERVICIO = `
   } catch (e) { console.log('FALLO:' + e.message); }
 `;
 
-test('los tiempos por defecto son los del contrato: latido 30 s, bandeja 2 s, espera 5 s → 60 s', () => {
+test('los tiempos por defecto son los del contrato: latido 30 s, bandeja 2 s, espera 5 s → 60 s, prueba de Baileys 2 min', () => {
   assert.deepEqual(TIEMPOS_DEFECTO, {
     latidoMs: 30000, bandejaMs: 2000, vinculadoMs: 10000, esperaBaseMs: 5000, esperaMaximaMs: 60000,
+    pruebaBaileysMs: 120000,
   });
 });
 
@@ -715,7 +731,7 @@ test('408 esperando el QR: el estado pasa a qr_vencido; se espera la orden, y en
   f = fabrica();
   const promesa = iniciar(home, { ...f, hastaVincular: true });
   try {
-    await esperar(() => f.sockets[0].ev.listenerCount('connection.update') === 1, 4000, 'el socket que escucha');
+    await esperar(() => f.sockets[0]?.ev.listenerCount('connection.update') === 1, 4000, 'el socket que escucha');
     f.sockets[0].ev.emit('connection.update', { qr: '2@abc' });
     cerrar(f.sockets[0], 408);
     await assert.rejects(promesa, /qr_vencido/);
@@ -731,7 +747,7 @@ test('408 esperando el QR: el estado pasa a qr_vencido; se espera la orden, y en
 test('hastaVincular: al quedar conectado espera un margen, se detiene limpio y devuelve {cuenta}', async () => {
   const home = tmp(); const r = d.rutas(home); const f = fabrica(); const qrs = [];
   const promesa = iniciar(home, { ...f, hastaVincular: true, alQr: qr => qrs.push(qr) });
-  await esperar(() => f.sockets[0].ev.listenerCount('connection.update') === 1, 4000, 'el socket que escucha');
+  await esperar(() => f.sockets[0]?.ev.listenerCount('connection.update') === 1, 4000, 'el socket que escucha');
   try {
     f.sockets[0].ev.emit('connection.update', { qr: '2@abc' });
     await esperar(() => qrs.length === 1, 4000, 'la llamada a alQr');
@@ -829,10 +845,11 @@ test('SIGTERM: cierra el socket, libera el candado, deja estado detenido y sale 
 });
 
 test('descarga real de media: recibe (mensaje, socket) y llega a Baileys con el mensaje', async () => {
-  const { descargarDeBaileys } = await import('../src/servicio.mjs');
+  const { piezasDe } = await import('../src/servicio.mjs');
+  const B = await import('@whiskeysockets/baileys');
   const msg = { key: { id: 'X1', remoteJid: '593990000001@s.whatsapp.net' }, message: { conversation: 'hola' } };
   // Con el orden invertido Baileys recibe el socket y dice «No message present».
-  await assert.rejects(descargarDeBaileys(msg, { updateMediaMessage: async m => m }), /is not a media message/);
+  await assert.rejects(piezasDe(B).descargar(msg, { updateMediaMessage: async m => m }), /is not a media message/);
 });
 
 test('consola protegida: los objetos de libsignal (claves) no llegan al registro', async () => {
@@ -993,7 +1010,607 @@ test('versión de WA Web: usa la vigente, la guarda al conectar y, si la consult
   fs.rmSync(guardada);
   s = await iniciar(home, { crearSocket, obtenerVersionWa: async () => { throw new Error('sin red'); } });
   try {
-    assert.equal(pedidas.at(-1), undefined);
+    assert.deepEqual(pedidas.at(-1), undefined);
     assert.match(registro(), /"origen":"fabrica"/);
+    assert.deepEqual([d.leerEstado(home).versionWa, d.leerEstado(home).origenVersionWa], [null, 'fabrica'], '006: el estado publica la versión y su origen');
   } finally { await s.detener(); }
+});
+
+// ---- 006: RF-01 y RF-02 --------------------------------------------------------
+
+test('006 RF-01: un 405 reconsulta la versión y reabre de inmediato; el segundo pasa a version_rechazada y espera el máximo (CA-01)', async () => {
+  const home = tmp(); const f = fabrica(); let consultas = 0;
+  const obtenerVersionWa = async () => { consultas++; return [2, 3000, 111]; };
+  // Espera de reconexión real: si el reintento del 405 esperara la base (5 s), no llegaría a tiempo.
+  const s = await iniciar(home, { ...f, obtenerVersionWa, tiempos: { ...TIEMPOS_DEFECTO, latidoMs: 40, bandejaMs: 30 } });
+  try {
+    assert.equal(consultas, 1, 'la consulta de siempre al conectar');
+    cerrar(f.sockets[0], 405);
+    await esperar(() => f.sockets.length === 2, 1500, 'la reapertura inmediata');
+    assert.deepEqual([consultas, d.leerEstado(home).estado, eventos(home, 'reconexion').length], [2, 'conectando', 0], 'una sola reconsulta forzada y reapertura sin espera');
+    cerrar(f.sockets[1], 405);
+    assert.deepEqual([d.leerEstado(home).estado, d.leerEstado(home).ultimoError, d.leerEstado(home).ofrecerActualizacion], ['version_rechazada', '405', true]);
+    await dormir(300);
+    assert.deepEqual([f.sockets.length, consultas], [2, 2], 'ya no reconsulta ni reabre: espera el máximo');
+    assert.deepEqual(eventos(home, 'reconexion').map(x => [x.codigo, x.esperaMs]), [[405, 60000]]);
+    assert.deepEqual(eventos(home, 'version_wa_rechazada').map(x => x.reintento), ['inmediato', 'espera_maxima']);
+  } finally { await s.detener(); }
+});
+
+test('006 RF-01: version_rechazada se mantiene en cada reintento, abrir lo pone a cero, y cinco cierres seguidos también ofrecen actualización', async () => {
+  const home = tmp(); const f = fabrica(); let consultas = 0;
+  const s = await iniciar(home, { ...f, obtenerVersionWa: async () => { consultas++; return [2, 3000, 111]; } });
+  try {
+    cerrar(f.sockets[0], 405);
+    await esperar(() => f.sockets.length === 2, 4000, 'la reapertura inmediata');
+    cerrar(f.sockets[1], 405);
+    assert.equal(d.leerEstado(home).estado, 'version_rechazada');
+    // Tras la espera máxima vuelve a intentar (la consulta de siempre, ya sin reconsulta forzada).
+    await esperar(() => f.sockets.length === 3, 4000, 'el reintento tras la espera máxima');
+    assert.deepEqual([consultas, d.leerEstado(home).estado], [3, 'conectando']);
+    cerrar(f.sockets[2], 405);
+    assert.equal(d.leerEstado(home).estado, 'version_rechazada', 'cada nuevo 405 sigue en version_rechazada');
+    assert.deepEqual(eventos(home, 'reconexion').map(x => x.esperaMs), [120, 120], 'siempre la espera máxima');
+    // Abrir lo pone todo a cero: el siguiente 405 vuelve a tener su reintento inmediato.
+    await esperar(() => f.sockets.length === 4, 4000, 'el segundo reintento');
+    abrir(f.sockets[3]);
+    assert.deepEqual([d.leerEstado(home).estado, d.leerEstado(home).ofrecerActualizacion, d.leerEstado(home).cierresSeguidos],
+      ['conectado', false, 0]);
+    const consultasAlAbrir = consultas;
+    cerrar(f.sockets[3], 405);
+    assert.equal(d.leerEstado(home).cierresSeguidos, 1, 'todo cierre sin abrir cuenta');
+    await esperar(() => f.sockets.length === 5, 110, 'otra vez inmediato, sin esperar');
+    assert.equal(consultas, consultasAlAbrir + 1);
+    // Cinco cierres seguidos de otra índole también ofrecen la actualización.
+    abrir(f.sockets[4]);
+    for (const esperado of [1, 2, 3, 4, 5]) {
+      const n = f.sockets.length;
+      cerrar(f.sockets[n - 1], 500);
+      assert.deepEqual([d.leerEstado(home).cierresSeguidos, d.leerEstado(home).ofrecerActualizacion], [esperado, esperado >= 5], `tras el cierre ${esperado}`);
+      await esperar(() => f.sockets.length === n + 1, 4000, `la reconexión ${esperado}`);
+    }
+    abrir(f.sockets.at(-1));
+    assert.deepEqual([d.leerEstado(home).cierresSeguidos, d.leerEstado(home).ofrecerActualizacion], [0, false]);
+  } finally { await s.detener(); }
+});
+
+test('006 RF-02: whatsapp.versionWa fija se usa tal cual, sin consultar; el estado publica versionWa, su origen, la Baileys y los cierres', async () => {
+  const home = tmp(); const r = d.prepararHome(home);
+  d.guardarConfig({ whatsapp: { versionWa: '2.3000.222' } }, home);
+  const pedidas = []; const sockets = []; let consultas = 0;
+  const crearSocket = async (_dir, opciones = {}) => { pedidas.push(opciones.version); const k = falsoSocket(); sockets.push(k); return k; };
+  const s = await iniciar(home, { crearSocket, obtenerVersionWa: async () => { consultas++; return [2, 3000, 111]; } });
+  try {
+    assert.deepEqual([pedidas.at(-1), consultas], [[2, 3000, 222], 0], 'la fija se usa tal cual y no se consulta');
+    assert.match(fs.readFileSync(r.registro, 'utf8'), /"evento":"version_wa","version":"2\.3000\.222","origen":"fija"/);
+    const e = d.leerEstado(home);
+    assert.deepEqual([e.versionWa, e.origenVersionWa, e.baileys, e.cierresSeguidos, e.ofrecerActualizacion],
+      ['2.3000.222', 'fija', { version: '7.0.0-rc14', origen: 'fabrica' }, 0, false]);
+    abrir(sockets.at(-1));
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, 'wa-version.json'), 'utf8')).version, [2, 3000, 222], 'la que funcionó queda como última buena');
+    // Vuelve a auto: consulta la vigente.
+    d.guardarConfig({ whatsapp: { versionWa: 'auto' } }, home);
+    cerrar(sockets.at(-1), 515);
+    await esperar(() => sockets.length === 2, 1500, 'la reconexión tras el 515');
+    assert.deepEqual([pedidas.at(-1), consultas, d.leerEstado(home).versionWa, d.leerEstado(home).origenVersionWa], [[2, 3000, 111], 1, '2.3000.111', 'vigente']);
+    // Una config editada a mano con una versión que no es de tres números no se usa: se vuelve a auto.
+    const aMano = JSON.parse(fs.readFileSync(r.config, 'utf8'));
+    aMano.whatsapp.versionWa = 'la que sea';
+    fs.writeFileSync(r.config, JSON.stringify(aMano));
+    cerrar(sockets.at(-1), 515);
+    await esperar(() => sockets.length === 3, 1500, 'la reconexión');
+    assert.deepEqual([pedidas.at(-1), consultas], [[2, 3000, 111], 2]);
+  } finally { await s.detener(); }
+});
+
+// ---- 006: actualización asistida de Baileys -----------------------------------
+// El cargador de estas pruebas: sin dir en el puntero (la de fábrica) devuelve el módulo
+// falso, porque el real abriría red en cuanto el servicio hiciera un socket; lo que viene
+// por el puntero lo carga el cargarBaileys de verdad, que valida el puntero e importa el
+// paquete instalado.
+const cargadorReal = async opciones => {
+  if (typeof leerPuntero(opciones.home)?.dir !== 'string') return FABRICA;
+  const cargada = await cargarBaileys(opciones);
+  return cargada.origen === 'fabrica' ? FABRICA : cargada;
+};
+
+// Un escenario completo y sin red: sesión inventada, motor con una Baileys de fábrica,
+// y servidor local con el manifiesto firmado y el paquete de la Baileys nueva.
+async function escenarioDeActualizacion({ antesDeResponder, paquete: opciones = {} } = {}) {
+  const home = tmp(); const r = d.prepararHome(home);
+  const motorDir = tmpEn('btochasqui-motor-');
+  const dirFabrica = path.join(motorDir, 'node_modules', '@whiskeysockets', 'baileys');
+  fs.mkdirSync(path.join(motorDir, 'baileys'));
+  fs.mkdirSync(dirFabrica, { recursive: true });
+  fs.writeFileSync(path.join(dirFabrica, 'package.json'), '{"name":"@whiskeysockets/baileys","version":"7.0.0-rc14"}');
+  fs.mkdirSync(r.sesion);
+  fs.writeFileSync(path.join(r.sesion, 'creds.json'), '{"inventado":true}');
+  fs.writeFileSync(path.join(r.sesion, 'app-state-sync-key-1.json'), '{"otro":"inventado"}');
+  const claves = clavesDePrueba();
+  const paquete = tgzDePaquete(paqueteFalso('@whiskeysockets/baileys', NUEVA, opciones));
+  const archivos = { '/baileys.tgz': paquete };
+  const serv = await servidor({ archivos, antesDeResponder });
+  const prefijo = `${serv.base}/`;
+  const doc = { esquema: 1, secuencia: 1, entradas: [entradaDe(MOTOR, NUEVA,
+    [{ ruta: 'node_modules/@whiskeysockets/baileys', url: `${prefijo}baileys.tgz`, integrity: huella(paquete) }])] };
+  // Firma y publica un manifiesto (por defecto, el del escenario).
+  const firmar = (cambios = doc) => {
+    const bytes = Buffer.from(JSON.stringify(cambios, null, 2));
+    archivos['/compatibilidad.json'] = bytes;
+    archivos['/compatibilidad.json.sig'] = Buffer.from(claves.firmar(bytes));
+  };
+  firmar();
+  return {
+    home, r, motorDir, archivos, claves, doc, firmar, peticiones: serv.peticiones,
+    dirBaileys: path.join(motorDir, 'baileys'),
+    intactas: [huellaDe(r.sesion), huellaDe(path.join(motorDir, 'node_modules'))], // no deben cambiar nunca (CA-04)
+    iniciar: extra => iniciar(home, {
+      importarBaileys: cargadorReal, urlCompat: `${prefijo}compatibilidad.json`, clavePublica: claves.publica, prefijoRegistro: prefijo, motorDir, ...extra,
+    }),
+    cerrar: serv.cerrar,
+  };
+}
+const intactas = e => [huellaDe(e.r.sesion), huellaDe(path.join(e.motorDir, 'node_modules'))];
+// La oferta que devuelve buscar: actualizar la exige (va atada al contenido del manifiesto).
+const ofertaDe = async s => (await s.buscarActualizacion()).disponible?.oferta;
+
+test('006: buscar solo consulta; actualizar instala, deja la nueva en prueba y, al abrir, la confirma; volver a la anterior reconecta sin bajar nada (CA-02, CA-04)',
+  async () => {
+    const e = await escenarioDeActualizacion();
+    try {
+      const s = await e.iniciar({ tiempos: { ...RAPIDO, pruebaBaileysMs: 3000 } });
+      try {
+        const primero = socketsFalsos().at(-1);
+        assert.equal(primero.MARCA, MARCA_FABRICA, 'arranca con la de fábrica');
+        abrir(primero);
+        const e0 = d.leerEstado(e.home);
+        assert.deepEqual([e0.estado, e0.baileys, e0.versionWa, e0.origenVersionWa, e0.ofrecerActualizacion],
+          ['conectado', { version: '7.0.0-rc14', origen: 'fabrica' }, '2.3000.1', 'vigente', false]);
+
+        // Buscar solo consulta: no instala nada. La oferta identifica el contenido ofrecido.
+        const buscada = await s.buscarActualizacion();
+        assert.match(buscada.disponible.oferta, /^[0-9a-f]{64}$/);
+        const { oferta, ...contenido } = buscada.disponible;
+        assert.deepEqual(contenido, { version: NUEVA, notas: 'probada en laboratorio' });
+        assert.deepEqual([fs.existsSync(e.r.baileysActiva), fs.readdirSync(e.dirBaileys)], [false, []], 'buscar no instala nada');
+        assert.deepEqual(await s.estadoBaileys(), {
+          actual: '7.0.0-rc14', origen: 'fabrica', anterior: null, prueba: null,
+          config: { versionWa: 'auto', actualizarBaileys: 'preguntar' }, actualizacionBaileys: null,
+        });
+
+        // Actualizar arranca en segundo plano y devuelve en seguida.
+        const n0 = socketsFalsos().length;
+        assert.deepEqual(await s.actualizarBaileys(NUEVA, oferta), { version: NUEVA });
+        await esperar(() => socketsFalsos().length === n0 + 1, 8000, 'el socket con la Baileys nueva');
+        const puntero = leerPuntero(e.home);
+        assert.deepEqual([puntero.version, puntero.motor, puntero.anterior, typeof puntero.prueba?.desde], [NUEVA, d.VERSION, null, 'string']);
+        assert.equal(path.dirname(puntero.dir), e.dirBaileys, 'la carpeta nueva vive en <motor>/baileys/');
+        const nuevo = socketsFalsos().at(-1);
+        assert.deepEqual([nuevo.MARCA, primero.cerrado, primero.logouts], [MARCA_NUEVA, true, 0], 'cierra el socket viejo sin logout y abre otro con la nueva');
+        const e1 = d.leerEstado(e.home);
+        assert.deepEqual([e1.estado, e1.baileys, e1.actualizacionBaileys],
+          ['conectando', { version: NUEVA, origen: 'actualizada' }, { fase: 'conectando', version: NUEVA, error: null }]);
+        assert.deepEqual([eventos(e.home, 'baileys_instalada').length, eventos(e.home, 'baileys_actualizada').length], [1, 0], 'instalada, pero aún no confirmada');
+        assert.deepEqual(intactas(e), e.intactas, 'ni la sesión ni la Baileys de fábrica cambian');
+
+        // Abre: la prueba queda confirmada y el puntero deja de estar en prueba.
+        abrir(nuevo);
+        assert.deepEqual([leerPuntero(e.home), d.leerEstado(e.home).estado, d.leerEstado(e.home).actualizacionBaileys],
+          [{ version: NUEVA, dir: puntero.dir, motor: d.VERSION, anterior: null, prueba: null }, 'conectado', { fase: 'lista', version: NUEVA, error: null }]);
+        assert.deepEqual(eventos(e.home, 'baileys_actualizada').map(x => [x.version, x.anterior]), [[NUEVA, null]]);
+        assert.deepEqual(intactas(e), e.intactas);
+        assert.deepEqual((await s.estadoBaileys()).anterior, { version: null, origen: 'fabrica' }, 'lo anterior era la de fábrica, y a ella se vuelve');
+
+        // Volver a la anterior: reconecta con la de fábrica sin bajar nada y sin borrar la carpeta dejada.
+        const peticiones = e.peticiones.length;
+        await s.revertirBaileys();
+        await esperar(() => socketsFalsos().length === n0 + 2, 8000, 'el socket de vuelta con la de fábrica');
+        assert.deepEqual([leerPuntero(e.home), socketsFalsos().at(-1).MARCA, nuevo.cerrado, d.leerEstado(e.home).baileys, d.leerEstado(e.home).actualizacionBaileys],
+          [{ version: null, dir: null, motor: d.VERSION, anterior: null, prueba: null }, MARCA_FABRICA, true,
+            { version: '7.0.0-rc14', origen: 'fabrica' }, { fase: 'revertida', version: NUEVA, error: null }]);
+        assert.deepEqual([eventos(e.home, 'baileys_revertida').length, e.peticiones.length, fs.existsSync(puntero.dir)], [1, peticiones, true]);
+        assert.deepEqual(intactas(e), e.intactas, 'CA-04: la sesión no cambia');
+        await assert.rejects(s.revertirBaileys(), conError("no_hay_anterior"));
+      } finally { await s.detener(); }
+    } finally { await e.cerrar(); }
+  });
+
+test('006: si la nueva no abre dentro del plazo, vuelve sola a la anterior y lo avisa; la sesión no cambia (CA-02, CA-04)', async () => {
+  const e = await escenarioDeActualizacion();
+  try {
+    const s = await e.iniciar({ tiempos: { ...RAPIDO, pruebaBaileysMs: 500 } });
+    try {
+      abrir(socketsFalsos().at(-1));
+      await s.actualizarBaileys(NUEVA, await ofertaDe(s));
+      await esperar(() => leerPuntero(e.home)?.prueba && socketsFalsos().at(-1).MARCA === MARCA_NUEVA, 8000, 'la Baileys nueva en prueba');
+      const nuevo = socketsFalsos().at(-1);
+      nuevo.ev.emit('connection.update', { connection: 'connecting' });
+      cerrar(nuevo, 500); // un cierre durante la prueba no reinicia el plazo
+      await esperar(() => d.leerEstado(e.home).actualizacionBaileys?.fase === 'revertida', 6000, 'la vuelta atrás por no abrir');
+      assert.deepEqual([leerPuntero(e.home).dir, d.leerEstado(e.home).baileys, d.leerEstado(e.home).actualizacionBaileys],
+        [null, { version: '7.0.0-rc14', origen: 'fabrica' }, { fase: 'revertida', version: NUEVA, error: null }]);
+      assert.deepEqual([eventos(e.home, 'baileys_revertida').length, eventos(e.home, 'baileys_actualizada').length], [1, 0]);
+      assert.deepEqual(intactas(e), e.intactas, 'CA-04: la sesión no cambia');
+      // y la conexión sigue su curso con la anterior
+      await esperar(() => socketsFalsos().at(-1).MARCA === MARCA_FABRICA, 6000, 'un socket con la Baileys anterior');
+      assert.equal(socketsFalsos().filter(k => k.MARCA === MARCA_NUEVA).at(-1).cerrado, true, 'el socket que seguía con la nueva quedó cerrado');
+      abrir(socketsFalsos().at(-1));
+      assert.equal(d.leerEstado(e.home).estado, 'conectado');
+      assert.equal(eventos(e.home, 'baileys_actualizada').length, 0);
+    } finally { await s.detener(); }
+  } finally { await e.cerrar(); }
+});
+
+test('006: con actualizarBaileys "nunca" no cambia nada: rechaza sin bajar ni instalar, y la caída por 405 no se ofrece (CA-03)', async () => {
+  const e = await escenarioDeActualizacion();
+  try {
+    d.guardarConfig({ whatsapp: { actualizarBaileys: 'nunca' } }, e.home);
+    // Espera máxima larga: tras el segundo 405 el estado se queda en version_rechazada un buen rato.
+    const s = await e.iniciar({ tiempos: { ...RAPIDO, esperaMaximaMs: 5000 } });
+    try {
+      await assert.rejects(s.actualizarBaileys(NUEVA), conError("actualizacion_desactivada"));
+      await dormir(200);
+      assert.deepEqual([e.peticiones.length, fs.existsSync(e.r.baileysActiva), fs.readdirSync(e.dirBaileys), d.leerEstado(e.home).actualizacionBaileys],
+        [0, false, [], undefined], 'no bajó, no activó ni instaló nada');
+      // Que haya una disponible no la instala: hace falta aceptar.
+      assert.equal((await s.buscarActualizacion()).disponible.version, NUEVA);
+      assert.deepEqual([fs.existsSync(e.r.baileysActiva), fs.readdirSync(e.dirBaileys)], [false, []]);
+      // Con "nunca", la caída por versión rechazada no ofrece la actualización…
+      const n = socketsFalsos().length; // los sockets falsos se acumulan entre pruebas: se cuenta desde aquí
+      cerrar(socketsFalsos()[n - 1], 405);
+      await esperar(() => socketsFalsos().length === n + 1, 4000, 'la reapertura inmediata');
+      cerrar(socketsFalsos()[n], 405);
+      assert.deepEqual([d.leerEstado(e.home).estado, d.leerEstado(e.home).ofrecerActualizacion], ['version_rechazada', false]);
+      // …y al pasar a "preguntar" se ofrece sin reiniciar nada.
+      d.guardarConfig({ whatsapp: { actualizarBaileys: 'preguntar' } }, e.home);
+      await esperar(() => d.leerEstado(e.home).ofrecerActualizacion === true, 4000, 'la oferta tras cambiar el ajuste');
+      assert.deepEqual(intactas(e), e.intactas);
+    } finally { await s.detener(); }
+  } finally { await e.cerrar(); }
+});
+
+test('006: no instala lo que no es la versión del manifiesto ni admite dos a la vez; el progreso va en estado.json', async () => {
+  let retener = null; // mientras retiene, la respuesta del paquete no sale
+  const e = await escenarioDeActualizacion({ antesDeResponder: (req, res) => {
+    if (!req.url.endsWith('.tgz') || !retener) return false;
+    retener(res);
+    return true;
+  } });
+  try {
+    const s = await e.iniciar();
+    try {
+      await assert.rejects(s.actualizarBaileys('no-es-una-version'), conError("version_invalida"));
+      await s.actualizarBaileys('1.2.3', await ofertaDe(s)); // no está en el manifiesto: el encargo se acepta y falla en segundo plano
+      await esperar(() => d.leerEstado(e.home).actualizacionBaileys?.fase === 'fallida', 8000, 'el fallo por versión no ofrecida');
+      assert.deepEqual([d.leerEstado(e.home).actualizacionBaileys, fs.existsSync(e.r.baileysActiva), fs.readdirSync(e.dirBaileys), e.peticiones.filter(u => u.endsWith('.tgz')).length],
+        [{ fase: 'fallida', version: '1.2.3', error: 'version_no_ofrecida' }, false, [], 0]);
+      assert.deepEqual(eventos(e.home, 'baileys_actualizacion_fallida').map(x => [x.version, x.error]), [['1.2.3', 'version_no_ofrecida']]);
+      // Con la descarga detenida a mitad: fase descargando, y no cabe otra actualización.
+      let soltar = null;
+      retener = res => { soltar = () => { res.writeHead(200); res.end(e.archivos['/baileys.tgz']); }; };
+      await s.actualizarBaileys(NUEVA, await ofertaDe(s));
+      await esperar(() => d.leerEstado(e.home).actualizacionBaileys?.fase === 'descargando' && soltar, 8000, 'la descarga en curso');
+      assert.deepEqual(d.leerEstado(e.home).actualizacionBaileys, { fase: 'descargando', version: NUEVA, error: null });
+      await assert.rejects(s.actualizarBaileys(NUEVA), conError("actualizacion_en_curso"));
+      // La suelta: verifica la huella, pasa la humo y queda conectando.
+      soltar();
+      await esperar(() => d.leerEstado(e.home).actualizacionBaileys?.fase === 'conectando', 20000, 'la fase conectando');
+      assert.equal(leerPuntero(e.home).version, NUEVA);
+      await assert.rejects(s.actualizarBaileys(NUEVA), conError("actualizacion_en_curso"), 'mientras está en prueba tampoco cabe otra');
+      assert.deepEqual(intactas(e), e.intactas);
+    } finally { await s.detener(); }
+  } finally { await e.cerrar(); }
+});
+
+test('006: buscarActualizacion distingue un manifiesto inválido de la falta de red, y en ninguno instala nada', async () => {
+  const e = await escenarioDeActualizacion();
+  try {
+    const s = await e.iniciar();
+    try {
+      const buena = await ofertaDe(s);
+      e.archivos['/compatibilidad.json.sig'] = Buffer.from(e.claves.firmar(Buffer.from('{}'))); // la firma de otro contenido
+      await assert.rejects(s.buscarActualizacion(), err => err?.message.startsWith("manifiesto_invalido"));
+      await s.actualizarBaileys(NUEVA, buena);
+      await esperar(() => d.leerEstado(e.home).actualizacionBaileys?.fase === 'fallida', 8000, 'el fallo por manifiesto inválido');
+      // estado.json solo publica el código estable; el detalle se queda en el registro.
+      assert.deepEqual(d.leerEstado(e.home).actualizacionBaileys, { fase: 'fallida', version: NUEVA, error: 'manifiesto_invalido' });
+      assert.deepEqual(eventos(e.home, 'baileys_actualizacion_fallida').map(x => x.error), ['manifiesto_invalido: firma']);
+      await e.cerrar(); // sin red
+      await assert.rejects(s.buscarActualizacion(), conError("manifiesto_no_disponible"));
+      assert.deepEqual([fs.existsSync(e.r.baileysActiva), fs.readdirSync(e.dirBaileys), e.peticiones.filter(u => u.endsWith('.tgz')).length], [false, [], 0]);
+    } finally { await s.detener(); }
+  } finally { await e.cerrar(); }
+});
+
+test('006: al arrancar con un puntero en prueba, se vuelve a cronometrar: si abre queda confirmada y si no, vuelve a la anterior', async () => {
+  const e = await escenarioDeActualizacion();
+  try {
+    // 1) Se actualizó y el proceso se detuvo antes de abrir: el puntero sigue en prueba.
+    let s = await e.iniciar({ tiempos: { ...RAPIDO, pruebaBaileysMs: 5000 } });
+    await s.actualizarBaileys(NUEVA, await ofertaDe(s));
+    await esperar(() => leerPuntero(e.home)?.prueba && socketsFalsos().at(-1).MARCA === MARCA_NUEVA, 8000, 'la Baileys nueva en prueba');
+    await s.detener();
+    assert.equal(typeof leerPuntero(e.home).prueba, 'object', 'detener no confirma ni revierte');
+    // 2) Nuevo arranque: sigue en prueba con la nueva y el plazo corre desde cero; abre → confirmada.
+    s = await e.iniciar({ tiempos: { ...RAPIDO, pruebaBaileysMs: 600 } });
+    try {
+      assert.deepEqual([d.leerEstado(e.home).baileys, d.leerEstado(e.home).actualizacionBaileys?.fase],
+        [{ version: NUEVA, origen: 'actualizada' }, 'conectando']);
+      const enPrueba = socketsFalsos().at(-1); // el socket de este arranque ya está abierto
+      assert.equal(enPrueba.MARCA, MARCA_NUEVA);
+      await dormir(250); // buena parte del plazo: si no se hubiera vuelto a cronometrar, ya habría vuelto atrás
+      assert.equal(typeof leerPuntero(e.home).prueba, 'object');
+      assert.equal(d.leerEstado(e.home).actualizacionBaileys?.fase, 'conectando');
+      abrir(enPrueba);
+      assert.deepEqual([leerPuntero(e.home).prueba, d.leerEstado(e.home).actualizacionBaileys?.fase], [null, 'lista']);
+      assert.deepEqual(intactas(e), e.intactas, 'CA-04');
+    } finally { await s.detener(); }
+    // 3) Y si en el nuevo arranque tampoco abre a tiempo, vuelve a la anterior.
+    let revertidas = 0;
+    s = await e.iniciar({ tiempos: { ...RAPIDO, pruebaBaileysMs: 5000 } });
+    try {
+      await s.revertirBaileys();
+      await esperar(() => socketsFalsos().at(-1).MARCA === MARCA_FABRICA, 6000, 'la vuelta a la fábrica');
+      abrir(socketsFalsos().at(-1));
+      revertidas = eventos(e.home, 'baileys_revertida').length; // la vuelta a petición ya cuenta
+      await s.actualizarBaileys(NUEVA, await ofertaDe(s));
+      await esperar(() => leerPuntero(e.home)?.prueba && socketsFalsos().at(-1).MARCA === MARCA_NUEVA, 8000, 'otra vez en prueba');
+      assert.equal(eventos(e.home, 'baileys_revertida').length, revertidas);
+    } finally { await s.detener(); }
+    s = await e.iniciar({ tiempos: { ...RAPIDO, pruebaBaileysMs: 400 } });
+    try {
+      await esperar(() => d.leerEstado(e.home).actualizacionBaileys?.fase === 'revertida', 6000, 'la vuelta atrás tras el arranque');
+      assert.deepEqual([leerPuntero(e.home).dir, d.leerEstado(e.home).baileys, eventos(e.home, 'baileys_revertida').length],
+        [null, { version: '7.0.0-rc14', origen: 'fabrica' }, revertidas + 1]);
+      assert.deepEqual(intactas(e), e.intactas, 'CA-04');
+    } finally { await s.detener(); }
+  } finally { await e.cerrar(); }
+});
+
+test('006: pausar detiene el plazo de la prueba y al reanudar se vuelve a cronometrar', async () => {
+  const e = await escenarioDeActualizacion();
+  try {
+    const s = await e.iniciar({ tiempos: { ...RAPIDO, pruebaBaileysMs: 400 } });
+    try {
+      abrir(socketsFalsos().at(-1));
+      await s.actualizarBaileys(NUEVA, await ofertaDe(s));
+      await esperar(() => leerPuntero(e.home)?.prueba && socketsFalsos().at(-1).MARCA === MARCA_NUEVA, 8000, 'la Baileys nueva en prueba');
+      await s.pausar();
+      await dormir(900); // de sobra el plazo
+      assert.deepEqual([typeof leerPuntero(e.home).prueba, d.leerEstado(e.home).estado, eventos(e.home, 'baileys_revertida').length],
+        ['object', 'pausado', 0], 'en pausa no se revierte');
+      // Reanudar: el plazo vuelve a contar desde cero.
+      const n = socketsFalsos().length;
+      await s.reanudar();
+      await esperar(() => socketsFalsos().length === n + 1, 4000, 'el socket tras reanudar');
+      await dormir(200);
+      assert.equal(typeof leerPuntero(e.home).prueba, 'object');
+      abrir(socketsFalsos().at(-1));
+      assert.deepEqual([leerPuntero(e.home).prueba, d.leerEstado(e.home).estado], [null, 'conectado']);
+      assert.deepEqual(intactas(e), e.intactas, 'CA-04');
+    } finally { await s.detener(); }
+  } finally { await e.cerrar(); }
+});
+
+test('006: con la conexión pausada o la sesión cerrada no se actualiza ni se revierte: hace falta conectar para probar', async () => {
+  for (const parada of ['pausado', 'sesion_cerrada']) {
+    const e = await escenarioDeActualizacion();
+    try {
+      const s = await e.iniciar();
+      try {
+        abrir(socketsFalsos().at(-1));
+        if (parada === 'pausado') await s.pausar();
+        else cerrar(socketsFalsos().at(-1), 401);
+        await esperar(() => d.leerEstado(e.home).estado === parada, 4000, parada);
+        await assert.rejects(s.actualizarBaileys(NUEVA), conError("actualizacion_requiere_conexion"));
+        await assert.rejects(s.revertirBaileys(), conError("actualizacion_requiere_conexion"));
+        assert.deepEqual([e.peticiones.length, fs.existsSync(e.r.baileysActiva), fs.readdirSync(e.dirBaileys)], [0, false, []], parada);
+      } finally { await s.detener(); }
+    } finally { await e.cerrar(); }
+  }
+});
+
+test('006: un 401 durante la prueba no aparta la sesión: se anota, se vuelve a la anterior y, si el cierre es real, lo recibe ella', async () => {
+  const e = await escenarioDeActualizacion();
+  try {
+    const s = await e.iniciar({ tiempos: { ...RAPIDO, pruebaBaileysMs: 5000 } });
+    try {
+      abrir(socketsFalsos().at(-1));
+      await s.actualizarBaileys(NUEVA, await ofertaDe(s));
+      await esperar(() => leerPuntero(e.home)?.prueba && socketsFalsos().at(-1).MARCA === MARCA_NUEVA, 8000, 'la Baileys nueva en prueba');
+      const nuevo = socketsFalsos().at(-1);
+      cerrar(nuevo, 401);
+      await esperar(() => socketsFalsos().at(-1).MARCA === MARCA_FABRICA, 6000, 'la vuelta a la anterior');
+      assert.deepEqual([d.leerEstado(e.home).estado, d.leerEstado(e.home).baileys, leerPuntero(e.home).dir, nuevo.logouts],
+        ['conectando', { version: '7.0.0-rc14', origen: 'fabrica' }, null, 0], 'vuelve a la anterior y reconecta, sin logout');
+      assert.deepEqual(intactas(e), e.intactas, 'CA-04: la sesión sigue en su sitio');
+      assert.deepEqual([eventos(e.home, 'baileys_prueba_logout').map(x => x.version), eventos(e.home, 'sesion_cerrada').length, fs.readdirSync(e.home).filter(n => n.startsWith('sesion.cerrada-'))],
+        [[NUEVA], 0, []], 'queda en el registro y nada se apartó');
+      // Y si la anterior también recibe el 401, ese sí es de verdad.
+      cerrar(socketsFalsos().at(-1), 401);
+      assert.deepEqual([d.leerEstado(e.home).estado, fs.existsSync(e.r.sesion)], ['sesion_cerrada', false]);
+    } finally { await s.detener(); }
+  } finally { await e.cerrar(); }
+});
+
+test('006: antes de probar la Baileys nueva se copia la sesión; la copia es la previa y no cambia con lo que la nueva escriba (CA-04)', async () => {
+  const e = await escenarioDeActualizacion({ paquete: { escribirSesion: true } });
+  try {
+    if (!ES_WINDOWS) fs.chmodSync(path.join(e.r.sesion, 'creds.json'), 0o600);
+    const s = await e.iniciar({ tiempos: { ...RAPIDO, pruebaBaileysMs: 5000 } });
+    try {
+      abrir(socketsFalsos().at(-1));
+      const previa = huellaDe(e.r.sesion, true);
+      await s.actualizarBaileys(NUEVA, await ofertaDe(s));
+      await esperar(() => leerPuntero(e.home)?.prueba && socketsFalsos().at(-1).MARCA === MARCA_NUEVA, 8000, 'la Baileys nueva en prueba');
+      const copias = fs.readdirSync(e.home).filter(n => n.startsWith(`sesion.antes-baileys-${NUEVA}-`));
+      assert.equal(copias.length, 1, 'una copia por actualización, con la versión y el sello en el nombre');
+      const copia = path.join(e.home, copias[0]);
+      assert.deepEqual([huellaDe(copia, true), intactas(e)], [previa, e.intactas], 'la copia es la sesión de antes de que la nueva conectara');
+      if (!ES_WINDOWS) {
+        assert.equal(fs.statSync(copia).mode & 0o777, 0o700, 'la carpeta nace solo para el usuario');
+        assert.equal(fs.statSync(path.join(copia, 'creds.json')).mode & 0o777, fs.statSync(path.join(e.r.sesion, 'creds.json')).mode & 0o777, 'y los archivos, con los permisos de la sesión');
+      }
+      assert.deepEqual(eventos(e.home, 'baileys_instalada').map(x => x.sesion_antes), [copia], 'la ruta queda en el registro');
+      // La Baileys nueva guarda credenciales en sesion/, como hace la real: la copia no se entera.
+      await socketsFalsos().at(-1).saveCreds();
+      assert.deepEqual([huellaDe(e.r.sesion, true) === previa, huellaDe(copia, true)], [false, previa]);
+      // Volver a la anterior ni la borra ni la restaura: es el respaldo del dueño.
+      await s.revertirBaileys();
+      await esperar(() => socketsFalsos().at(-1).MARCA === MARCA_FABRICA, 6000, 'la vuelta a la de fábrica');
+      assert.deepEqual([huellaDe(copia, true), huellaDe(e.r.sesion, true) === previa], [previa, false], 'la copia sigue intacta y la sesión no se toca');
+    } finally { await s.detener(); }
+  } finally { await e.cerrar(); }
+});
+
+test('006: si la copia de la sesión falla, la actualización queda fallida sin activar nada; estado.json solo lleva el código del error', { skip: process.getuid?.() === 0 }, async () => {
+  const e = await escenarioDeActualizacion();
+  try {
+    const creds = path.join(e.r.sesion, 'creds.json');
+    fs.chmodSync(creds, 0o000); // la sesión no se puede leer entera: no hay copia fiable
+    const s = await e.iniciar();
+    try {
+      abrir(socketsFalsos().at(-1));
+      await s.actualizarBaileys(NUEVA, await ofertaDe(s));
+      await esperar(() => d.leerEstado(e.home).actualizacionBaileys?.fase === 'fallida', 8000, 'el fallo al copiar la sesión');
+      const progreso = d.leerEstado(e.home).actualizacionBaileys;
+      assert.deepEqual([progreso.version, progreso.error], [NUEVA, 'EACCES'], 'estado.json publica el código');
+      assert.equal(JSON.stringify(d.leerEstado(e.home)).includes(e.home), false, 'y ninguna ruta de la carpeta de datos');
+      assert.deepEqual([fs.existsSync(e.r.baileysActiva), d.leerEstado(e.home).baileys, socketsFalsos().at(-1).MARCA, eventos(e.home, 'baileys_instalada').length],
+        [false, { version: '7.0.0-rc14', origen: 'fabrica' }, MARCA_FABRICA, 0], 'sin activar el puntero ni cambiar de módulo');
+      assert.match(eventos(e.home, 'baileys_actualizacion_fallida')[0].error, /^EACCES, Permission denied '/, 'el detalle del error, solo en el registro');
+    } finally { fs.chmodSync(creds, 0o600); await s.detener(); }
+  } finally { await e.cerrar(); }
+});
+
+test('006: al arrancar, una prueba cuyo plazo ya pasó con el proceso parado se deshace antes de cargar; si no pasó, queda lo que faltaba del plazo', async () => {
+  const e = await escenarioDeActualizacion();
+  try {
+    // 1) Plazo vencido: el puntero sigue en prueba, pero su `desde` es más viejo que el plazo.
+    let s = await e.iniciar({ tiempos: { ...RAPIDO, pruebaBaileysMs: 5000 } });
+    await s.actualizarBaileys(NUEVA, await ofertaDe(s));
+    await esperar(() => leerPuntero(e.home)?.prueba && socketsFalsos().at(-1).MARCA === MARCA_NUEVA, 8000, 'la Baileys nueva en prueba');
+    await s.detener();
+    const n = socketsFalsos().length;
+    d.escribirJsonAtomico(e.r.baileysActiva, { ...leerPuntero(e.home), prueba: { desde: new Date(Date.now() - 180000).toISOString() } });
+    s = await e.iniciar(); // plazo de fábrica: 2 min
+    try {
+      assert.deepEqual([d.leerEstado(e.home).baileys, leerPuntero(e.home), socketsFalsos()[n].MARCA],
+        [{ version: '7.0.0-rc14', origen: 'fabrica' }, { version: null, dir: null, motor: d.VERSION, anterior: null, prueba: null }, MARCA_FABRICA], 'arranca con la de fábrica');
+      assert.deepEqual(eventos(e.home, 'baileys_revertida').map(x => [x.version, x.anterior, x.motivo]), [[NUEVA, null, 'plazo_vencido_al_arrancar']]);
+    } finally { await s.detener(); }
+    // 2) Plazo sin vencer: no arranca otro. De 4 s ya pasaron 2,5 s al arrancar: quedan 1,5 s, no 4.
+    s = await e.iniciar({ tiempos: { ...RAPIDO, pruebaBaileysMs: 5000 } });
+    await s.actualizarBaileys(NUEVA, await ofertaDe(s));
+    await esperar(() => leerPuntero(e.home)?.prueba && socketsFalsos().at(-1).MARCA === MARCA_NUEVA, 8000, 'otra vez en prueba');
+    await s.detener();
+    d.escribirJsonAtomico(e.r.baileysActiva, { ...leerPuntero(e.home), prueba: { desde: new Date(Date.now() - 2500).toISOString() } });
+    const t0 = Date.now();
+    s = await e.iniciar({ tiempos: { ...RAPIDO, pruebaBaileysMs: 4000 } });
+    try {
+      assert.deepEqual([d.leerEstado(e.home).baileys, d.leerEstado(e.home).actualizacionBaileys?.fase], [{ version: NUEVA, origen: 'actualizada' }, 'conectando'], 'aún en prueba con la nueva');
+      await esperar(() => d.leerEstado(e.home).actualizacionBaileys?.fase === 'revertida', 6000, 'la vuelta atrás con lo que quedaba de plazo');
+      const tarda = Date.now() - t0;
+      assert.ok(tarda < 3500, `volvió a los ${tarda} ms: con lo que quedaba, no con un plazo nuevo`);
+    } finally { await s.detener(); }
+  } finally { await e.cerrar(); }
+});
+
+test('006: un socket de la versión anterior que termina de crearse después del cambio no se usa ni confirma la prueba', async () => {
+  const e = await escenarioDeActualizacion();
+  // La Baileys falsa pregunta aquí antes de crear cada socket: mientras retenga, crearSocket no vuelve.
+  let retener = null; let colgados = 0; let soltar = null;
+  globalThis.__btochasquiRetenerSockets = marca => { if (retener && marca === MARCA_FABRICA) { colgados++; return retener; } return null; };
+  try {
+    const s = await e.iniciar({ tiempos: { ...RAPIDO, pruebaBaileysMs: 5000 } });
+    try {
+      const n = socketsFalsos().length;
+      const fabricas = socketsFalsos().filter(k => k.MARCA === MARCA_FABRICA).length;
+      abrir(socketsFalsos()[n - 1]);
+      retener = new Promise(ok => { soltar = ok; });
+      cerrar(socketsFalsos()[n - 1], 515); // reabre en seguida: ese crearSocket de la versión anterior queda colgado
+      await esperar(() => colgados === 1, 4000, 'el socket anterior colgado');
+      // Con ese intento pendiente llega la actualización: cambia de módulo y abre el suyo.
+      await s.actualizarBaileys(NUEVA, await ofertaDe(s));
+      await esperar(() => leerPuntero(e.home)?.prueba && socketsFalsos().at(-1).MARCA === MARCA_NUEVA, 8000, 'la Baileys nueva en prueba');
+      const nuevo = socketsFalsos().at(-1);
+      // Ahora termina el socket anterior: no puede pisar al nuevo.
+      retener = null; soltar();
+      await esperar(() => socketsFalsos().filter(k => k.MARCA === MARCA_FABRICA).length === fabricas + 1, 4000, 'el socket anterior tardío');
+      const tardio = socketsFalsos().filter(k => k.MARCA === MARCA_FABRICA).at(-1);
+      await dormir(50);
+      assert.deepEqual([tardio.cerrado, tardio.logouts, tardio.ev.listenerCount('connection.update')], [true, 0, 0], 'se cierra sin logout y no se le engancha nada');
+      tardio.ev.emit('connection.update', { connection: 'open' });
+      assert.deepEqual([typeof leerPuntero(e.home).prueba, eventos(e.home, 'baileys_actualizada').length, nuevo.cerrado], ['object', 0, false], 'no confirma la prueba ni cierra al nuevo');
+      abrir(nuevo);
+      assert.deepEqual([leerPuntero(e.home).prueba, d.leerEstado(e.home).estado], [null, 'conectado'], 'la confirma el socket de la nueva');
+    } finally { await s.detener(); }
+  } finally { delete globalThis.__btochasquiRetenerSockets; await e.cerrar(); }
+});
+
+test('006: la actualización va atada a la oferta vista al buscar: sin oferta no arranca y, con la misma versión y otro contenido firmado, se rechaza', async () => {
+  const e = await escenarioDeActualizacion();
+  try {
+    const s = await e.iniciar();
+    try {
+      abrir(socketsFalsos().at(-1));
+      const { disponible } = await s.buscarActualizacion();
+      assert.equal((await s.buscarActualizacion()).disponible.oferta, disponible.oferta, 'la misma oferta mientras el manifiesto no cambie');
+      await assert.rejects(s.actualizarBaileys(NUEVA), conError('oferta_invalida'));
+      await assert.rejects(s.actualizarBaileys(NUEVA, 'no-es-una-oferta'), conError('oferta_invalida'));
+      // El mantenedor publica otra entrada con el mismo número de versión: el consentimiento era para la anterior.
+      e.firmar({ ...e.doc, secuencia: 2, entradas: [{ ...e.doc.entradas[0], notas: 'cambiada tras el consentimiento' }] });
+      assert.notEqual((await s.buscarActualizacion()).disponible.oferta, disponible.oferta, 'buscar ya devuelve otra oferta');
+      await s.actualizarBaileys(NUEVA, disponible.oferta); // el encargo se acepta y falla en segundo plano
+      await esperar(() => d.leerEstado(e.home).actualizacionBaileys?.fase === 'fallida', 8000, 'el rechazo por oferta cambiada');
+      assert.deepEqual([d.leerEstado(e.home).actualizacionBaileys.error, fs.existsSync(e.r.baileysActiva), e.peticiones.filter(u => u.endsWith('.tgz')).length],
+        ['oferta_cambiada', false, 0], 'no baja ni activa nada');
+      // Con la oferta de lo que hay publicado ahora, sí.
+      await s.actualizarBaileys(NUEVA, (await s.buscarActualizacion()).disponible.oferta);
+      await esperar(() => leerPuntero(e.home)?.prueba && socketsFalsos().at(-1).MARCA === MARCA_NUEVA, 8000, 'la Baileys nueva en prueba');
+    } finally { await s.detener(); }
+  } finally { await e.cerrar(); }
+});
+
+test('006: confirmar la prueba persiste primero — si el disco falla, se anota y la conexión sigue — y una vuelta atrás a medias no se solapa con otra actualización', async () => {
+  const e = await escenarioDeActualizacion();
+  // La carga de la Baileys anterior se puede retener: la vuelta atrás queda a medias mientras tanto.
+  let demorar = null; let retenciones = 0; let soltar = null;
+  const lenta = async opciones => {
+    if (demorar && typeof leerPuntero(opciones.home)?.dir !== 'string') { retenciones++; await demorar; }
+    return cargadorReal(opciones);
+  };
+  try {
+    // 1) El disco falla al confirmar.
+    let s = await e.iniciar({ tiempos: { ...RAPIDO, pruebaBaileysMs: 5000 }, quitarPrueba: () => { throw new Error("EACCES: permission denied, open '/home/baileys-activa.json'"); } });
+    try {
+      await s.actualizarBaileys(NUEVA, await ofertaDe(s));
+      await esperar(() => leerPuntero(e.home)?.prueba && socketsFalsos().at(-1).MARCA === MARCA_NUEVA, 8000, 'la Baileys nueva en prueba');
+      abrir(socketsFalsos().at(-1));
+      await dormir(100);
+      assert.deepEqual([d.leerEstado(e.home).estado, typeof leerPuntero(e.home).prueba, eventos(e.home, 'baileys_actualizada').length, eventos(e.home, 'error_interno').length],
+        ['conectado', 'object', 0, 0], 'conectó sin interrupción, y la prueba sigue ahí sin confirmarse');
+      assert.deepEqual(eventos(e.home, 'error_confirmar_baileys').map(x => [x.version, x.error]), [[NUEVA, "EACCES: permission denied, open '/home/baileys-activa.json'"]]);
+    } finally { await s.detener(); }
+    // 2) Mientras la vuelta atrás carga la anterior, no cabe ni otra actualización ni otra vuelta.
+    const e2 = await escenarioDeActualizacion(); // escenario propio: aquí no arranca nada en prueba
+    try {
+      s = await e2.iniciar({ tiempos: { ...RAPIDO, pruebaBaileysMs: 400 }, importarBaileys: lenta });
+      try {
+        abrir(socketsFalsos().at(-1));
+        const oferta = await ofertaDe(s); // se pide antes: a mitad de la vuelta atrás ya no habría oferta
+        await s.actualizarBaileys(NUEVA, oferta);
+        await esperar(() => leerPuntero(e2.home)?.prueba && socketsFalsos().at(-1).MARCA === MARCA_NUEVA, 8000, 'la Baileys nueva en prueba');
+        demorar = new Promise(ok => { soltar = ok; });
+        await esperar(() => retenciones === 1, 6000, 'la vuelta atrás retenida cargando la anterior');
+        await assert.rejects(s.actualizarBaileys(NUEVA, oferta), conError('actualizacion_en_curso'), 'otra actualización en medio');
+        await assert.rejects(s.revertirBaileys(), conError('actualizacion_en_curso'), 'otra vuelta atrás en medio');
+        assert.equal(e2.peticiones.filter(u => u.endsWith('.tgz')).length, 1, 'no se bajó nada más');
+        demorar = null; soltar();
+        await esperar(() => socketsFalsos().at(-1).MARCA === MARCA_FABRICA && d.leerEstado(e2.home).estado === 'conectando', 6000, 'la vuelta atrás termina');
+        abrir(socketsFalsos().at(-1));
+        assert.equal(d.leerEstado(e2.home).estado, 'conectado');
+      } finally { await s.detener(); }
+    } finally { await e2.cerrar(); }
+  } finally { await e.cerrar(); }
 });

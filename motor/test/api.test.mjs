@@ -29,13 +29,13 @@ function puertoLibre() {
 }
 
 // Una API por prueba, sobre su propia carpeta de datos y un puerto alto libre.
-async function abrir(t, { servicio = null, dirPanel } = {}) {
+async function abrir(t, { servicio = null, dirPanel, opcionesNovedades } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-api-'));
   d.prepararHome(home);
   let api;
   for (let intento = 0; !api; intento++) {
     d.guardarConfig({ puerto: await puertoLibre() }, home);
-    try { api = await iniciarApi({ home, servicio, dirPanel }); }
+    try { api = await iniciarApi({ home, servicio, dirPanel, opcionesNovedades }); }
     catch (e) { if (e.code !== 'EADDRINUSE' || intento >= 3) throw e; }
   }
   t.after(() => api.cerrar());
@@ -706,4 +706,219 @@ test('005: API pausar, reanudar y desvincular llaman al servicio y responden 503
   assert.equal((await con.pedir('POST', '/api/conexion/reanudar', { tipo: 'panel', cuerpo: {} })).estado, 200);
   assert.equal((await con.pedir('POST', '/api/desvincular', { tipo: 'panel', cuerpo: {} })).estado, 200);
   assert.deepEqual(llamadas, ['pausar', 'reanudar', 'desvincular']);
+});
+
+// ---- 006: Baileys y novedades (solo panel) -------------------------------------
+// Un servicio de mentira con los métodos de la 006: anota las llamadas y responde o falla
+// según se le indique. No hay red: la API solo traduce lo que el servicio devuelve.
+function servicioBaileys({ alBuscar, alActualizar, alRevertir, estado } = {}) {
+  const llamadas = [];
+  return {
+    llamadas,
+    servicio: {
+      vincularDeNuevo: async () => {}, pausar: async () => {}, reanudar: async () => {}, desvincular: async () => {},
+      buscarActualizacion: async () => { llamadas.push(['buscar']); return alBuscar ? alBuscar() : { disponible: null }; },
+      actualizarBaileys: async (version, oferta) => { llamadas.push(['actualizar', version, oferta]); return alActualizar ? alActualizar(version, oferta) : { version }; },
+      revertirBaileys: async () => { llamadas.push(['revertir']); return alRevertir ? alRevertir() : undefined; },
+      estadoBaileys: () => estado ?? {
+        actual: '7.0.0-rc14', origen: 'fabrica', anterior: null, prueba: null,
+        config: { versionWa: 'auto', actualizarBaileys: 'preguntar' }, actualizacionBaileys: null,
+      },
+    },
+  };
+}
+const RUTAS_006 = [
+  ['GET', '/api/baileys'], ['POST', '/api/baileys/buscar', {}], ['POST', '/api/baileys/actualizar', { version: '7.0.0-rc99' }],
+  ['POST', '/api/baileys/revertir', {}], ['GET', '/api/novedades'],
+];
+
+test('006 API: las rutas de Baileys y de novedades son solo del panel; con el token de agente, 403', async t => {
+  const { pedir } = await abrir(t, { servicio: servicioBaileys().servicio });
+  for (const [metodo, camino, cuerpo] of RUTAS_006) {
+    const r = await pedir(metodo, camino, { tipo: 'agente', cuerpo });
+    assert.equal(r.estado, 403, `${metodo} ${camino}`);
+    assert.deepEqual(r.datos, { error: 'requiere_token_panel' });
+  }
+  // Sin token, 401: tampoco se revela que existen.
+  for (const [metodo, camino, cuerpo] of RUTAS_006) {
+    assert.equal((await pedir(metodo, camino, { tipo: null, cuerpo })).estado, 401, `${metodo} ${camino}`);
+  }
+});
+
+test('006 API: GET /api/baileys devuelve lo que sabe el servicio, y 503 sin servicio', async t => {
+  const estado = {
+    actual: '7.0.0-rc99', origen: 'actualizada', anterior: { version: null, origen: 'fabrica' },
+    prueba: { version: '7.0.0-rc99', desde: '2026-11-30T12:00:00.000Z' },
+    config: { versionWa: 'auto', actualizarBaileys: 'preguntar' },
+    actualizacionBaileys: { fase: 'conectando', version: '7.0.0-rc99', error: null },
+  };
+  const con = await abrir(t, { servicio: servicioBaileys({ estado }).servicio });
+  const r = await con.pedir('GET', '/api/baileys', { tipo: 'panel' });
+  assert.deepEqual([r.estado, r.datos], [200, estado]);
+  const sin = await abrir(t);
+  const s = await sin.pedir('GET', '/api/baileys', { tipo: 'panel' });
+  assert.deepEqual([s.estado, s.datos], [503, { error: 'servicio_no_disponible' }]);
+});
+
+test('006 API: POST /api/baileys/buscar devuelve la disponible, o el error claro: manifiesto inválido 502 y sin red 503', async t => {
+  const casos = [
+    [async () => ({ disponible: { version: '7.0.0-rc99', notas: 'probada' } }), 200, { disponible: { version: '7.0.0-rc99', notas: 'probada' } }],
+    [async () => ({ disponible: null }), 200, { disponible: null }],
+    [async () => { throw new Error('manifiesto_invalido: firma'); }, 502, { error: 'manifiesto_invalido: firma' }],
+    [async () => { throw new Error('manifiesto_no_disponible'); }, 503, { error: 'manifiesto_no_disponible' }],
+  ];
+  for (const [alBuscar, estado, datos] of casos) {
+    const f = servicioBaileys({ alBuscar });
+    const { pedir } = await abrir(t, { servicio: f.servicio });
+    const r = await pedir('POST', '/api/baileys/buscar', { tipo: 'panel', cuerpo: {} });
+    assert.deepEqual([r.estado, r.datos, f.llamadas], [estado, datos, [['buscar']]], JSON.stringify(datos));
+  }
+});
+
+test('006 API: POST /api/baileys/actualizar exige {version, oferta}, responde 202 y arranca en segundo plano; desactivada 403, en curso 409, versión mala 400', async t => {
+  const f = servicioBaileys();
+  const { pedir } = await abrir(t, { servicio: f.servicio });
+  const r = await pedir('POST', '/api/baileys/actualizar', { tipo: 'panel', cuerpo: { version: '7.0.0-rc99', oferta: 'a'.repeat(64) } });
+  assert.deepEqual([r.estado, r.datos, f.llamadas], [202, { estado: 'actualizando' }, [['actualizar', '7.0.0-rc99', 'a'.repeat(64)]]], 'la oferta viaja al servicio tal cual');
+  // Sin oferta, o sin la forma de 64 hex: 400 antes de llegar al servicio.
+  for (const oferta of [undefined, '', 'abc', 'A'.repeat(64), 'a'.repeat(63)]) {
+    const q = await pedir('POST', '/api/baileys/actualizar', { tipo: 'panel', cuerpo: { version: '7.0.0-rc99', ...(oferta === undefined ? {} : { oferta }) } });
+    assert.deepEqual([q.estado, q.datos], [400, { error: 'oferta_invalida' }], `oferta ${String(oferta)}`);
+  }
+  assert.equal(f.llamadas.length, 1, 'ninguna de esas llegó al servicio');
+  for (const [error, estado] of [['actualizacion_desactivada', 403], ['actualizacion_en_curso', 409], ['actualizacion_requiere_conexion', 409], ['version_invalida', 400]]) {
+    const g = servicioBaileys({ alActualizar: async () => { throw new Error(error); } });
+    const { pedir: pedirG } = await abrir(t, { servicio: g.servicio });
+    const q = await pedirG('POST', '/api/baileys/actualizar', { tipo: 'panel', cuerpo: { version: 'no-es-una-versión', oferta: 'a'.repeat(64) } });
+    assert.deepEqual([q.estado, q.datos], [estado, { error }], error);
+  }
+});
+
+test('006 API: POST /api/baileys/revertir vuelve a la anterior, o explica por qué no puede (409)', async t => {
+  const f = servicioBaileys();
+  const { pedir } = await abrir(t, { servicio: f.servicio });
+  const r = await pedir('POST', '/api/baileys/revertir', { tipo: 'panel', cuerpo: {} });
+  assert.deepEqual([r.estado, r.datos.ok, f.llamadas], [200, true, [['revertir']]]);
+  for (const error of ['no_hay_anterior', 'actualizacion_en_curso', 'actualizacion_requiere_conexion']) {
+    const g = servicioBaileys({ alRevertir: async () => { throw new Error(error); } });
+    const { pedir: pedirG } = await abrir(t, { servicio: g.servicio });
+    const q = await pedirG('POST', '/api/baileys/revertir', { tipo: 'panel', cuerpo: {} });
+    assert.deepEqual([q.estado, q.datos], [409, { error }], error);
+  }
+});
+
+// Respuesta HTTP de mentira para el fetch inyectado de novedades: el cuerpo como lo da fetch
+// (un flujo asíncrono de trozos) y, además, ya leído.
+const respuestaJson = (status, cuerpo) => {
+  const bytes = Buffer.from(JSON.stringify(cuerpo));
+  const trozos = () => ({ async *[Symbol.asyncIterator]() { yield bytes; } });
+  return {
+    ok: status >= 200 && status < 300, status, body: trozos(),
+    text: async () => { const leidos = []; for await (const t of trozos()) leidos.push(t); return Buffer.concat(leidos).toString('utf8'); },
+  };
+};
+const RELEASE = 'https://github.com/btoaldas/BtoChasqui/releases/tag/v99.0.0';
+
+test('006 API: GET /api/novedades apagado responde {avisar:false} sin salir a la red', async t => {
+  let peticiones = 0;
+  const con = await abrir(t, { opcionesNovedades: { fetch: async () => { peticiones++; return respuestaJson(200, { tag_name: 'v99.0.0', html_url: RELEASE }); } } });
+  const r = await con.pedir('GET', '/api/novedades', { tipo: 'panel' });
+  assert.deepEqual([r.estado, r.datos, peticiones], [200, { avisar: false }, 0], 'apagado por defecto: no se le pregunta a GitHub');
+  // Se enciende, se consulta, y al apagar vuelve a no salir ni a servir lo cacheado.
+  d.guardarConfig({ actualizaciones: { avisar: true } }, con.home);
+  await con.pedir('GET', '/api/novedades', { tipo: 'panel' });
+  assert.equal(peticiones, 1);
+  d.guardarConfig({ actualizaciones: { avisar: false } }, con.home);
+  assert.deepEqual((await con.pedir('GET', '/api/novedades', { tipo: 'panel' })).datos, { avisar: false });
+  assert.equal(peticiones, 1);
+});
+
+test('006 API: GET /api/novedades consulta la última release, la cachea 6 h y avisa solo si es más nueva', async t => {
+  let tag = 'v99.0.0'; let peticiones = 0;
+  const con = await abrir(t, {
+    opcionesNovedades: { cacheMs: 80, fetch: async (url, opciones) => { peticiones++; assert.match(url, /^https:\/\/api\.github\.com\/repos\//); assert.ok(opciones.signal, 'con plazo'); return respuestaJson(200, { tag_name: tag, html_url: RELEASE.replace('v99.0.0', tag) }); } },
+  });
+  d.guardarConfig({ actualizaciones: { avisar: true } }, con.home);
+  const r = await con.pedir('GET', '/api/novedades', { tipo: 'panel' });
+  assert.deepEqual([r.estado, r.datos], [200, { actual: d.VERSION, ultima: '99.0.0', url: RELEASE, hayNueva: true }]);
+  // Dentro del plazo de la caché no vuelve a pedir; al vencer, sí.
+  await con.pedir('GET', '/api/novedades', { tipo: 'panel' });
+  assert.equal(peticiones, 1, 'caché en memoria');
+  await new Promise(ok => setTimeout(ok, 120));
+  tag = `v${d.VERSION}`;
+  const misma = await con.pedir('GET', '/api/novedades', { tipo: 'panel' });
+  assert.deepEqual([peticiones, misma.datos.ultima, misma.datos.hayNueva, misma.datos.url], [2, d.VERSION, false, `https://github.com/btoaldas/BtoChasqui/releases/tag/v${d.VERSION}`]);
+});
+
+test('006 API: GET /api/novedades: una respuesta sin versión utilizable, o GitHub que no responde → 502 sin repetir en cada petición', async t => {
+  let respuesta = respuestaJson(200, { tag_name: 'v99.0.0', html_url: RELEASE });
+  let peticiones = 0;
+  const con = await abrir(t, {
+    opcionesNovedades: { reintentoMs: 400, fetch: async () => { peticiones++; if (respuesta instanceof Error) throw respuesta; return respuesta; } },
+  });
+  d.guardarConfig({ actualizaciones: { avisar: true } }, con.home);
+  const pedir = () => con.pedir('GET', '/api/novedades', { tipo: 'panel' });
+  for (const mala of [
+    respuestaJson(200, { tag_name: 'sin-versión', html_url: RELEASE }),
+    respuestaJson(200, { html_url: RELEASE }),
+    respuestaJson(403, { message: 'rate limit' }),
+    new Error('sin red'),
+  ]) {
+    respuesta = mala;
+    const r = await pedir();
+    assert.deepEqual([r.estado, r.datos], [502, { error: 'novedades_no_disponibles' }]);
+    // Un fallo se recuerda un rato: no se le vuelve a pedir a GitHub en la petición siguiente.
+    const antes = peticiones;
+    assert.equal(((await pedir()).estado), 502);
+    assert.equal(peticiones, antes, 'no reintenta en cada petición');
+    await new Promise(ok => setTimeout(ok, 450));
+  }
+});
+
+test('006 API: GET /api/novedades no sigue redirecciones, corta el cuerpo al pasar 1 MB y construye el enlace solo con la etiqueta', async t => {
+  // 1) Redirección: con el fetch de verdad, un 302 es un fallo y no se pide la dirección del salto.
+  const saltos = [];
+  const serv = http.createServer((req, res) => {
+    saltos.push(req.url);
+    if (req.url === '/latest') { res.writeHead(302, { Location: '/real' }); return res.end(); }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ tag_name: 'v99.0.0', html_url: RELEASE }));
+  });
+  await new Promise(ok => serv.listen(0, '127.0.0.1', ok));
+  t.after(() => new Promise(ok => { serv.closeAllConnections(); serv.close(ok); }));
+  const redir = await abrir(t, { opcionesNovedades: { url: `http://127.0.0.1:${serv.address().port}/latest` } });
+  d.guardarConfig({ actualizaciones: { avisar: true } }, redir.home);
+  assert.deepEqual([(await redir.pedir('GET', '/api/novedades', { tipo: 'panel' })).estado, saltos], [502, ['/latest']], 'el 302 no se sigue');
+
+  // 2) Cuerpo: seis trozos de 600 KB; con el segundo ya pasa de 1 MB y ahí se corta.
+  let respuesta; let leidos = 0;
+  const grande = () => {
+    const trozos = { async *[Symbol.asyncIterator]() { for (let i = 0; i < 6; i++) { leidos++; yield Buffer.alloc(600 * 1024, 32); } } };
+    return {
+      ok: true, status: 200, body: trozos,
+      text: async () => { const t = []; for await (const x of trozos) t.push(x); return Buffer.concat(t).toString('utf8'); },
+    };
+  };
+  respuesta = grande();
+  const corta = await abrir(t, { opcionesNovedades: { reintentoMs: 400, fetch: async () => respuesta } });
+  d.guardarConfig({ actualizaciones: { avisar: true } }, corta.home);
+  assert.equal((await corta.pedir('GET', '/api/novedades', { tipo: 'panel' })).estado, 502);
+  assert.ok(leidos >= 1 && leidos <= 2, `leyó ${leidos} trozos de 600 KB: corta al pasar el MB y no lee el cuerpo entero`);
+
+  // 3) Etiqueta: solo vN.N.N, y el enlace sale de la etiqueta, nunca de html_url.
+  for (const [cuerpo, estado, url] of [
+    [{ tag_name: 'v99.0.0', html_url: 'https://github.com/btoaldas/BtoChasqui/../../otro/repo' }, 200, RELEASE],
+    [{ tag_name: 'v99.0.0', html_url: 'https://evil.example/falso-release' }, 200, RELEASE],
+    [{ tag_name: 'v99.0.0-falso', html_url: RELEASE }, 502, null],
+    [{ tag_name: 'v99.0.0/../../otro', html_url: RELEASE }, 502, null],
+    [{ tag_name: '99.0.0', html_url: RELEASE }, 502, null],
+    [{ tag_name: 'v99.0.0extra', html_url: RELEASE }, 502, null],
+  ]) {
+    respuesta = respuestaJson(200, cuerpo);
+    const c = await abrir(t, { opcionesNovedades: { fetch: async () => respuesta } });
+    d.guardarConfig({ actualizaciones: { avisar: true } }, c.home);
+    const r = await c.pedir('GET', '/api/novedades', { tipo: 'panel' });
+    assert.equal(r.estado, estado, JSON.stringify(cuerpo));
+    if (url) assert.equal(r.datos.url, url, JSON.stringify(cuerpo));
+  }
 });

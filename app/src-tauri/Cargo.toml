@@ -1,6 +1,6 @@
 [package]
 name = "btochasqui-app"
-version = "0.4.1"
+version = "0.5.0"
 description = "Aplicación de escritorio e instalador visual de BtoChasqui"
 authors = ["BtoChasqui"]
 edition = "2021"

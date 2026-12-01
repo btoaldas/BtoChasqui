@@ -6,17 +6,24 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import pino from 'pino';
-import { makeWASocket, useMultiFileAuthState, downloadMediaMessage, DisconnectReason, fetchLatestWaWebVersion } from '@whiskeysockets/baileys';
 import {
   prepararHome, rutas, tomarCandado, refrescarCandado, liberarCandado, escribirEstado,
-  escribirJsonAtomico, leerConfig, validarTrabajo, moverTrabajo, listarBandeja, anotarRegistro,
+  escribirJsonAtomico, leerConfig, RE_VERSION_WA, validarTrabajo, moverTrabajo, listarBandeja, anotarRegistro, VERSION,
 } from './datos.mjs';
 import { TIPOS_MEDIA, desenvolver, nombreMedia, guardarMedia, construirRegistro } from './mensajes.mjs';
+import {
+  cargarBaileys, leerManifiesto, instalarBaileys, activarPuntero, quitarPrueba, revertirPuntero, leerPuntero,
+  URL_COMPAT, CLAVE_PUBLICA_COMPAT, PREFIJO_REGISTRO, RE_VERSION_BAILEYS, RE_OFERTA, ofertaDe,
+} from './baileys.mjs';
 
-// Tiempos del contrato (RF-01, RF-02 y RF-09); la prueba los acorta con `tiempos`.
+// Tiempos del contrato (RF-01, RF-02 y RF-09) y el plazo de prueba de una Baileys nueva;
+// la prueba los acorta con `tiempos`.
 export const TIEMPOS_DEFECTO = Object.freeze({
   latidoMs: 30000, bandejaMs: 2000, vinculadoMs: 10000, esperaBaseMs: 5000, esperaMaximaMs: 60000,
+  pruebaBaileysMs: 120000,
 });
+// Cierres seguidos sin abrir a partir de los que se ofrece actualizar Baileys.
+const UMBRAL_CIERRES = 5;
 
 const MIME_POR_EXT = {
   '.pdf': 'application/pdf',
@@ -38,6 +45,38 @@ const activos = new Set();
 
 // '593991234567:7@s.whatsapp.net' → '593991234567'
 const cuentaDe = jid => String(jid || '').split('@')[0].split(':')[0] || null;
+
+// Del error de una actualización se publica solo el código: lo anterior a «:» de
+// `huella_invalida: node_modules/x`, o el `code` cuando el mensaje no lo lleva delante
+// («EACCES, Permission denied '/…'»). El detalle va al registro, que es privado.
+const codigoEstable = e => {
+  const codigo = /^[A-Za-z0-9_]+(?=:|$)/.exec(String(e?.message ?? e))?.[0] ?? e?.code;
+  return typeof codigo === 'string' && /^[A-Za-z0-9_]+$/.test(codigo) ? codigo : 'error_interno';
+};
+
+// Copia de la sesión tal como estaba antes de que una Baileys en prueba la tocara (la nueva
+// reescribe claves y credenciales en sesion/). Nunca se borra ni se restaura sola: es el
+// respaldo del que tira el dueño si hace falta. Devuelve su ruta, o null si no hay sesión.
+function respaldarSesion(sesion, home, version) {
+  if (!fs.existsSync(sesion)) return null;
+  const f = new Date().toISOString();
+  const sello = `${f.slice(0, 10).replace(/-/g, '')}-${f.slice(11, 19).replace(/:/g, '')}`;
+  let destino = path.join(home, `sesion.antes-baileys-${version}-${sello}`);
+  for (let n = 2; fs.existsSync(destino); n++) destino = path.join(home, `sesion.antes-baileys-${version}-${sello}-${n}`);
+  fs.cpSync(sesion, destino, { recursive: true }); // conserva el modo de los archivos…
+  // …pero no el de las carpetas: la copia nace 0700 y las interiores toman el de la sesión.
+  fs.chmodSync(destino, 0o700);
+  const igualarCarpetas = (desde, hasta) => {
+    for (const n of fs.readdirSync(desde)) {
+      const a = path.join(desde, n), b = path.join(hasta, n);
+      if (!fs.statSync(a).isDirectory()) continue;
+      fs.chmodSync(b, fs.statSync(a).mode & 0o777);
+      igualarCarpetas(a, b);
+    }
+  };
+  igualarCarpetas(sesion, destino);
+  return destino;
+}
 
 function leerJson(ruta, porDefecto) {
   try { return JSON.parse(fs.readFileSync(ruta, 'utf8')); } catch { return porDefecto; }
@@ -103,33 +142,35 @@ async function convertirAudio(entrada, salida) {
   }
 }
 
-// WhatsApp rechaza con 405 una versión de WA Web vencida: la que trae Baileys envejece.
-async function versionVigenteWa() {
-  const r = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10_000) });
-  if (!r?.isLatest || !Array.isArray(r.version)) throw new Error('version_wa_no_obtenida');
-  return r.version;
-}
-
-async function crearSocketBaileys(dirSesion, { version } = {}) {
-  const { state, saveCreds } = await useMultiFileAuthState(dirSesion);
-  const sock = makeWASocket({
-    ...(version ? { version } : {}),
-    auth: state,
-    logger: pino({ level: 'silent' }),
-    browser: ['BtoChasqui', 'Desktop', '1.0'],
-    syncFullHistory: false,
-    markOnlineOnConnect: false, // no quitarle las notificaciones al teléfono
-  });
-  sock.ev.on('creds.update', saveCreds);
-  return sock;
-}
-
-// Mismo contrato que la descarga inyectable: (mensaje, socket).
-export function descargarDeBaileys(msg, sock) {
-  return downloadMediaMessage(msg, 'buffer', {}, {
-    logger: pino({ level: 'silent' }),
-    reuploadRequest: sock.updateMediaMessage, // vuelve a pedir el adjunto si su URL venció
-  });
+// De la Baileys cargada salen las piezas que usa el servicio. No se importa Baileys de
+// forma estática: así el servicio puede cambiar de versión en caliente (ficha 006).
+export function piezasDe(B) {
+  return {
+    versionVigenteWa: async () => {
+      // WhatsApp rechaza con 405 una versión de WA Web vencida: la que trae Baileys envejece.
+      const r = await B.fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10_000) });
+      if (!r?.isLatest || !Array.isArray(r.version)) throw new Error('version_wa_no_obtenida');
+      return r.version;
+    },
+    crearSocket: async (dirSesion, { version } = {}) => {
+      const { state, saveCreds } = await B.useMultiFileAuthState(dirSesion);
+      const sock = B.makeWASocket({
+        ...(version ? { version } : {}),
+        auth: state,
+        logger: pino({ level: 'silent' }),
+        browser: ['BtoChasqui', 'Desktop', '1.0'],
+        syncFullHistory: false,
+        markOnlineOnConnect: false, // no quitarle las notificaciones al teléfono
+      });
+      sock.ev.on('creds.update', saveCreds);
+      return sock;
+    },
+    // Mismo contrato que la descarga inyectable: (mensaje, socket).
+    descargar: (msg, sock) => B.downloadMediaMessage(msg, 'buffer', {}, {
+      logger: pino({ level: 'silent' }),
+      reuploadRequest: sock.updateMediaMessage, // vuelve a pedir el adjunto si su URL venció
+    }),
+  };
 }
 
 // libsignal imprime sesiones enteras (claves privadas incluidas) con console.*, y la
@@ -156,10 +197,14 @@ export function protegerRegistros(home) {
 }
 
 export async function iniciarServicio({
-  home, hastaVincular = false, alQr, crearSocket = crearSocketBaileys,
-  descargarMedia = descargarDeBaileys, conApi = true, tiempos = {},
-  // Con un socket inyectado (pruebas) no se sale a la red salvo que se inyecte también esto.
-  obtenerVersionWa = crearSocket === crearSocketBaileys ? versionVigenteWa : null,
+  home, hastaVincular = false, alQr, crearSocket, descargarMedia, conApi = true, tiempos = {},
+  // Con un socket inyectado (pruebas) no se sale a red salvo que se inyecte también esto.
+  obtenerVersionWa,
+  // Inyectables para las pruebas de la actualización de Baileys (006).
+  fetch: traer, urlCompat = URL_COMPAT, clavePublica = CLAVE_PUBLICA_COMPAT, prefijoRegistro = PREFIJO_REGISTRO,
+  motorDir, importarBaileys = cargarBaileys,
+  // Y cómo se persiste la confirmación de una prueba (así se provoca un disco que falla).
+  quitarPrueba: quitarDeDisco = quitarPrueba,
 } = {}) {
   const T = { ...TIEMPOS_DEFECTO, ...tiempos };
   const r = prepararHome(home);
@@ -177,12 +222,25 @@ export async function iniciarServicio({
   let detenido = false;
   let pausado = false;
   let intentos = 0; // cierres seguidos: la espera de reconexión crece con ellos
+  let cierres = 0;  // todo cierre seguido sin abrir: desde UMBRAL_CIERRES se ofrece actualizar Baileys
+  let rechazos = 0; // cierres 405 seguidos: el primero reintenta en seguida y el segundo da la versión por rechazada
   let latido = null;
   let temporizadorReconexion = null;
   let temporizadorBandeja = null;
   let temporizadorFin = null;
   let bandejaOcupada = false;
   let finVinculado = null;
+  // Baileys en uso y su actualización asistida (006).
+  let generacion = 0;        // intento de conexión vigente: lo que termine de un intento viejo se descarta
+  let cargada = null;        // { modulo, version, origen, dir }
+  let piezas = null;
+  let socketPropio = !crearSocket;            // no se inyectó socket: se usa el de la Baileys cargada
+  let consultaPropia = socketPropio && obtenerVersionWa == null;
+  let descargaPropia = !descargarMedia;
+  let prueba = null;         // { version, desde } mientras una Baileys nueva demuestra que conecta
+  let temporizadorPrueba = null;
+  let cambiando = false;     // hay un cambio de Baileys en curso (instalar o volver atrás): no cabe otro
+  let progresoBaileys = null; // el último {fase, version, error} publicado
   const intentados = new Set();
   const vistos = cargarIdsVistos(r.mensajes);
   const grupos = leerJson(r.grupos, {});
@@ -191,7 +249,13 @@ export async function iniciarServicio({
 
   const poner = cambios => {
     if (cambios.estado) estado = cambios.estado;
-    return escribirEstado(cambios, h);
+    // Se derivan del momento y se reescriben en cada latido, también si cambia la config.
+    return escribirEstado({
+      cierresSeguidos: cierres,
+      ofrecerActualizacion: leerConfig(h).whatsapp.actualizarBaileys === 'preguntar'
+        && (estado === 'version_rechazada' || cierres >= UMBRAL_CIERRES),
+      ...cambios,
+    }, h);
   };
   const dormir = ms => new Promise(resolver => setTimeout(resolver, ms));
   const falloInterno = e => anotarRegistro({ evento: 'error_interno', error: String(e?.message || e) }, h);
@@ -205,32 +269,42 @@ export async function iniciarServicio({
     try { if (dir) fs.rmSync(dir, { recursive: true, force: true }); } catch {}
   };
 
+  // Cada intento lleva su generación: cambiar de módulo, pausar o detener la adelanta, y lo
+  // que termine de un intento anterior (una consulta o un socket tardío) se descarta.
   async function conectar() {
     if (detenido || pausado) return;
     clearTimeout(temporizadorReconexion);
+    const g = ++generacion;
     poner({ estado: 'conectando' });
-    // Vigente si WhatsApp responde; si no, la última que funcionó; si no, la de fábrica.
     const rutaVersion = path.join(h, 'wa-version.json');
     let version, origen;
-    try {
-      if (!obtenerVersionWa) throw new Error('sin_consulta');
-      version = await obtenerVersionWa(); origen = 'vigente';
+    const fija = leerConfig(h).whatsapp.versionWa;
+    if (typeof fija === 'string' && RE_VERSION_WA.test(fija)) {
+      version = fija.split('.').map(Number); origen = 'fija';
+    } else {
+      // Vigente si WhatsApp responde; si no, la última que funcionó; si no, la de fábrica.
+      try {
+        if (!obtenerVersionWa) throw new Error('sin_consulta');
+        version = await obtenerVersionWa(); origen = 'vigente';
+      } catch {
+        const guardada = leerJson(rutaVersion, null)?.version;
+        if (Array.isArray(guardada) && guardada.length === 3) { version = guardada; origen = 'guardada'; }
+        else origen = 'fabrica';
+      }
     }
-    catch {
-      const guardada = leerJson(rutaVersion, null)?.version;
-      if (Array.isArray(guardada) && guardada.length === 3) { version = guardada; origen = 'guardada'; }
-      else origen = 'fabrica';
-    }
+    if (g !== generacion) return;
     versionEnUso = version;
     anotarRegistro({ evento: 'version_wa', version: version ? version.join('.') : null, origen }, h);
-    if (detenido || pausado) return;
+    poner({ versionWa: version ? version.join('.') : null, origenVersionWa: origen });
+    if (prueba && !temporizadorPrueba) arrancarPrueba();
     let s;
     try { s = await crearSocket(r.sesion, { version }); }
     catch (e) {
+      if (g !== generacion) return;
       anotarRegistro({ evento: 'error_abriendo_socket', error: String(e?.message || e) }, h);
       return reconectar('error_abriendo_socket');
     }
-    if (detenido || pausado) { try { s.end(); } catch {} return; }
+    if (g !== generacion) { try { s.end(); } catch {} return; } // sin logout: no era su turno
     sock = s;
     s.ev.on('connection.update', seguro(u => alActualizarConexion(s, u)));
     s.ev.on('messages.upsert', seguro(({ messages, type }) => alMensajes(s, messages, type)));
@@ -241,9 +315,10 @@ export async function iniciarServicio({
   }
   const reabrir = () => conectar().catch(falloInterno);
 
-  function reconectar(codigo, estadoReconexion = 'reconectando') {
+  // `forzarEspera` fija la espera (la versión rechazada espera siempre el máximo).
+  function reconectar(codigo, estadoReconexion = 'reconectando', forzarEspera = null) {
     if (detenido || pausado) return;
-    const espera = Math.min(T.esperaBaseMs * 2 ** intentos, T.esperaMaximaMs);
+    const espera = forzarEspera ?? Math.min(T.esperaBaseMs * 2 ** intentos, T.esperaMaximaMs);
     intentos += 1;
     anotarRegistro({ evento: 'reconexion', codigo, esperaMs: espera }, h);
     poner({ estado: estadoReconexion, ultimoError: String(codigo) });
@@ -270,6 +345,9 @@ export async function iniciarServicio({
   function alAbrir(s) {
     conectado = true;
     intentos = 0;
+    cierres = 0;
+    rechazos = 0;
+    if (prueba) confirmarPrueba();
     if (versionEnUso) {
       try { escribirJsonAtomico(path.join(h, 'wa-version.json'), { version: versionEnUso, ts: new Date().toISOString() }); }
       catch (e) { anotarRegistro({ evento: 'error_guardar_version_wa', error: String(e?.message || e) }, h); }
@@ -288,20 +366,207 @@ export async function iniciarServicio({
   function alCerrar(codigo) {
     sock = null;
     conectado = false;
+    cierres += 1;
     clearTimeout(temporizadorFin);
     clearInterval(temporizadorBandeja);
     temporizadorBandeja = null;
     poner({ conectadoDesde: null });
     anotarRegistro({ evento: 'desconectado', codigo }, h);
+    const DR = cargada.modulo.DisconnectReason;
     // 515 («reinicia para terminar»): se encadena en el mismo proceso, sin espera.
-    if (codigo === DisconnectReason.restartRequired) return reabrir();
-    if (codigo === DisconnectReason.loggedOut) return cerrarSesion();
-    if (codigo === DisconnectReason.timedOut && estado === 'esperando_qr') return vencerQr();
-    if (codigo === DisconnectReason.connectionReplaced) {
+    if (codigo === DR.restartRequired) return reabrir();
+    // Durante la prueba un 401 no es definitivo: puede ser cosa de la Baileys nueva. Se
+    // vuelve a la anterior, que reconecta y, si el cierre es de verdad, lo recibe ella.
+    if (codigo === DR.loggedOut) {
+      if (prueba) {
+        anotarRegistro({ evento: 'baileys_prueba_logout', version: prueba.version }, h);
+        return volverAtras().catch(falloInterno);
+      }
+      return cerrarSesion();
+    }
+    if (codigo === DR.timedOut && estado === 'esperando_qr') return vencerQr();
+    if (codigo === DR.connectionReplaced) {
       anotarRegistro({ evento: 'conexion_reemplazada' }, h);
       return reconectar(codigo, 'conexion_reemplazada');
     }
+    if (codigo === 405) return alRechazarVersion();
     reconectar(codigo);
+  }
+
+  // WhatsApp rechazó con 405 la versión de WA Web. La primera vez se reabre sin esperar
+  // (con la versión recién consultada); si vuelve a ocurrir, se da por rechazada y se
+  // reintenta con la espera máxima. Abrir conexión pone el contador a cero.
+  function alRechazarVersion() {
+    if (rechazos === 0) {
+      rechazos = 1;
+      anotarRegistro({ evento: 'version_wa_rechazada', reintento: 'inmediato' }, h);
+      return reabrir();
+    }
+    rechazos += 1;
+    anotarRegistro({ evento: 'version_wa_rechazada', reintento: 'espera_maxima' }, h);
+    reconectar(405, 'version_rechazada', T.esperaMaximaMs);
+  }
+
+  // ---- actualización asistida de Baileys (RF-03) --------------------------------
+  // La conexión tiene que estar activa para probar una Baileys: pausada o sin sesión no se
+  // abre socket y no habría forma de confirmarla.
+  const conexionParada = () => pausado || estado === 'sesion_cerrada' || estado === 'qr_vencido';
+  const manifiesto = () => ({ url: urlCompat, clave: clavePublica, fetch: traer, version: VERSION, actual: cargada.version, prefijoRegistro, home: h });
+  const publicarProgreso = (fase, version, error = null) => {
+    progresoBaileys = { fase, version, error };
+    poner({ actualizacionBaileys: progresoBaileys });
+  };
+
+  // La Baileys nueva queda en prueba hasta que abre una conexión: si no lo hace en el
+  // plazo, vuelve sola a la anterior. El plazo corre con el reloj de pared desde `desde`:
+  // tras una pausa queda lo que faltaba, no otro plazo entero.
+  function arrancarPrueba() {
+    clearTimeout(temporizadorPrueba);
+    if (prueba.pausadaEn) prueba.desde += Date.now() - prueba.pausadaEn; // la pausa no cuenta
+    prueba.pausadaEn = null;
+    temporizadorPrueba = setTimeout(() => {
+      temporizadorPrueba = null;
+      volverAtras().catch(falloInterno);
+    }, Math.max(0, T.pruebaBaileysMs - (Date.now() - prueba.desde)));
+    publicarProgreso('conectando', prueba.version);
+  }
+
+  function confirmarPrueba() {
+    const { version } = prueba;
+    const anterior = leerPuntero(h)?.anterior?.version ?? null;
+    // Primero se persiste y solo después se olvida en memoria: si el disco falla, la prueba
+    // sigue (con su plazo) y la conexión no se interrumpe.
+    try { quitarDeDisco(h); }
+    catch (e) { return anotarRegistro({ evento: 'error_confirmar_baileys', version, error: String(e?.message || e) }, h); }
+    clearTimeout(temporizadorPrueba);
+    temporizadorPrueba = null;
+    prueba = null;
+    anotarRegistro({ evento: 'baileys_actualizada', version, anterior }, h);
+    publicarProgreso('lista', version);
+  }
+
+  // Cambia la Baileys en uso sin cerrar la sesión: cierra el socket vigente (sin logout) y,
+  // si la conexión está activa, vuelve a conectar con el módulo nuevo.
+  async function cambiarDeModulo(nueva) {
+    generacion++; // lo que aún esté abriendo con el módulo anterior ya no cuenta
+    cargada = nueva;
+    piezas = piezasDe(nueva.modulo);
+    if (socketPropio) crearSocket = piezas.crearSocket;
+    if (consultaPropia) obtenerVersionWa = piezas.versionVigenteWa;
+    if (descargaPropia) descargarMedia = piezas.descargar;
+    poner({ baileys: { version: nueva.version, origen: nueva.origen }, conectadoDesde: null });
+    clearTimeout(temporizadorReconexion);
+    clearInterval(temporizadorBandeja);
+    temporizadorBandeja = null;
+    clearTimeout(temporizadorFin);
+    const s = sock;
+    sock = null;
+    conectado = false;
+    fs.rmSync(r.qr, { force: true });
+    try { await Promise.resolve(s?.end()); } catch {}
+    intentos = 0;
+    cierres = 0;
+    rechazos = 0;
+    if (!conexionParada()) await reabrir();
+  }
+
+  // Vuelve a la Baileys anterior (a la de fábrica si no la había) y reconecta con ella. Solo
+  // mira `anterior` del puntero: nunca vuelve a consultar el manifiesto.
+  async function volverAtras() {
+    if (cambiando) return;
+    cambiando = true;
+    try {
+      clearTimeout(temporizadorPrueba);
+      temporizadorPrueba = null;
+      const dejada = cargada;
+      prueba = null;
+      const anterior = revertirPuntero(h);
+      const nueva = await importarBaileys({ home: h, motorDir });
+      anotarRegistro({ evento: 'baileys_revertida', version: dejada.version, anterior: anterior?.version ?? null }, h);
+      publicarProgreso('revertida', dejada.version);
+      await cambiarDeModulo(nueva);
+    } finally { cambiando = false; }
+  }
+
+  async function buscarActualizacion() {
+    const entrada = await leerManifiesto(manifiesto());
+    // `oferta` identifica el contenido exacto de lo que se ofrece: actualizar la exige.
+    return { disponible: entrada ? { version: entrada.baileys, notas: entrada.notas, oferta: ofertaDe(entrada) } : null };
+  }
+
+  // Arranca la actualización en segundo plano. Lo que se rechaza al momento (ajuste en
+  // «nunca», otra en curso, versión que no es tal) rechaza; el resto se cuenta en
+  // estado.json (`actualizacionBaileys`) y en el registro.
+  function actualizarBaileys(version, oferta) {
+    if (detenido) return Promise.reject(new Error('servicio_detenido'));
+    if (leerConfig(h).whatsapp.actualizarBaileys === 'nunca') return Promise.reject(new Error('actualizacion_desactivada'));
+    if (cambiando || prueba) return Promise.reject(new Error('actualizacion_en_curso'));
+    if (conexionParada()) return Promise.reject(new Error('actualizacion_requiere_conexion'));
+    if (typeof version !== 'string' || !RE_VERSION_BAILEYS.test(version)) return Promise.reject(new Error('version_invalida'));
+    if (typeof oferta !== 'string' || !RE_OFERTA.test(oferta)) return Promise.reject(new Error('oferta_invalida'));
+    cambiando = true;
+    correrActualizacion(version, oferta).catch(falloInterno);
+    return Promise.resolve({ version });
+  }
+
+  async function correrActualizacion(version, oferta) {
+    try {
+      publicarProgreso('descargando', version); // el manifiesto y después los paquetes
+      // El manifiesto se vuelve a leer y verificar: la versión pedida tiene que ser la que
+      // ofrece ahora, y con el mismo contenido que vio quien aceptó la oferta.
+      const entrada = await leerManifiesto(manifiesto());
+      if (!entrada || entrada.baileys !== version) throw new Error('version_no_ofrecida');
+      if (ofertaDe(entrada) !== oferta) throw new Error('oferta_cambiada');
+      const instalada = await instalarBaileys({ entrada, motorDir, fetch: traer, prefijoRegistro, alAvance: fase => publicarProgreso(fase, version) });
+      if (detenido) return; // se detuvo a mitad: la carpeta instalada queda sin usar
+      // Antes de que la nueva toque la sesión, una copia de cómo estaba. Si no se puede
+      // copiar, no se activa: sin respaldo no hay prueba.
+      const sesionAntes = respaldarSesion(r.sesion, h, version);
+      anotarRegistro({ evento: 'baileys_instalada', version, dir: instalada.dir, ...(sesionAntes ? { sesion_antes: sesionAntes } : {}) }, h);
+      activarPuntero({
+        version: instalada.version,
+        dir: instalada.dir,
+        anterior: cargada.origen === 'actualizada' ? { version: cargada.version, dir: cargada.dir } : null,
+        prueba: { desde: new Date().toISOString() },
+      }, h);
+      const nueva = await importarBaileys({ home: h, motorDir });
+      if (nueva.origen !== 'actualizada' || nueva.version !== instalada.version) {
+        revertirPuntero(h);
+        throw new Error('baileys_no_cargada');
+      }
+      prueba = { version: nueva.version, desde: Date.now() };
+      await cambiarDeModulo(nueva);
+    } catch (e) {
+      const error = String(e?.message || e);
+      anotarRegistro({ evento: 'baileys_actualizacion_fallida', version, error }, h);
+      publicarProgreso('fallida', version, codigoEstable(e)); // el código; el detalle, en el registro
+    } finally {
+      cambiando = false;
+    }
+  }
+
+  // Volver a la anterior a petición. Durante la prueba también vale: es darla por perdida.
+  async function revertirBaileys() {
+    if (detenido) throw new Error('servicio_detenido');
+    if (cambiando) throw new Error('actualizacion_en_curso');
+    if (conexionParada()) throw new Error('actualizacion_requiere_conexion');
+    if (!prueba && cargada.origen !== 'actualizada') throw new Error('no_hay_anterior');
+    await volverAtras();
+  }
+
+  // Lo que el panel enseña en Estado. `anterior` es a lo que se volvería: null si no hay
+  // adónde, y `origen: 'fabrica'` si lo anterior era la de fábrica.
+  function estadoBaileys() {
+    const p = leerPuntero(h);
+    return {
+      actual: cargada.version,
+      origen: cargada.origen,
+      anterior: cargada.origen !== 'actualizada' ? null
+        : p.anterior ? { version: p.anterior.version, origen: 'actualizada' } : { version: null, origen: 'fabrica' },
+      prueba: prueba ? { version: prueba.version, desde: new Date(prueba.desde).toISOString() } : null,
+      config: leerConfig(h).whatsapp,
+      actualizacionBaileys: progresoBaileys,
+    };
   }
 
   // La sesión se aparta y nunca se borra: volver a vincular es decisión del dueño.
@@ -521,8 +786,10 @@ export async function iniciarServicio({
   async function detener({ ultimoError } = {}) {
     if (detenido) return;
     detenido = true;
+    generacion++;
     clearInterval(latido);
     clearTimeout(temporizadorReconexion);
+    clearTimeout(temporizadorPrueba);
     clearInterval(temporizadorBandeja);
     clearTimeout(temporizadorFin);
     process.removeListener('SIGTERM', alSenal);
@@ -548,7 +815,13 @@ export async function iniciarServicio({
   async function pausar() {
     if (detenido) return;
     pausado = true;
+    generacion++; // un socket que aún esté abriendo ya no cuenta
     clearTimeout(temporizadorReconexion);
+    // El plazo de una Baileys en prueba se detiene con la conexión: al reanudar sigue por
+    // donde iba (arrancarPrueba descuenta el tiempo de pausa).
+    if (prueba) prueba.pausadaEn = Date.now();
+    clearTimeout(temporizadorPrueba);
+    temporizadorPrueba = null;
     clearInterval(temporizadorBandeja);
     temporizadorBandeja = null;
     clearTimeout(temporizadorFin);
@@ -596,16 +869,39 @@ export async function iniciarServicio({
 
   // Cualquier fallo del arranque libera la carpeta antes de propagar el error.
   try {
-    poner({ estado: 'iniciando', cuenta: null, conectadoDesde: null, ultimoError: undefined });
+    // Lo que dejó la ejecución anterior sobre la conexión y sobre una actualización ya no vale.
+    poner({ estado: 'iniciando', cuenta: null, conectadoDesde: null, ultimoError: undefined,
+      versionWa: null, origenVersionWa: null, actualizacionBaileys: undefined });
     latido = setInterval(() => { poner({}); refrescarCandado(h); }, T.latidoMs);
     // Los recibos de lo enviado antes de una parada siguen llegando: se reconocen por su resultado.
     for (const t of listarBandeja(h, { limite: 500 }).enviados) {
       if (t.resultado?.message_id) mios.set(t.resultado.message_id, t.id);
     }
+    // Una prueba cuyo plazo ya pasó con el proceso parado no se retoma: antes de cargar nada
+    // se vuelve a la anterior. El plazo cuenta con el reloj de pared.
+    const pendiente = leerPuntero(h);
+    if (pendiente?.prueba && Date.now() - (Date.parse(pendiente.prueba.desde) || 0) > T.pruebaBaileysMs) {
+      const anterior = revertirPuntero(h);
+      anotarRegistro({ evento: 'baileys_revertida', version: pendiente.version ?? null, anterior: anterior?.version ?? null, motivo: 'plazo_vencido_al_arrancar' }, h);
+      publicarProgreso('revertida', pendiente.version ?? null);
+    }
+    cargada = await importarBaileys({ home: h, motorDir });
+    piezas = piezasDe(cargada.modulo);
+    if (socketPropio) crearSocket = piezas.crearSocket;
+    if (consultaPropia) obtenerVersionWa = piezas.versionVigenteWa;
+    if (descargaPropia) descargarMedia = piezas.descargar;
+    // Una actualización a la que el proceso anterior no llegó a probar sigue en prueba: queda
+    // de su plazo lo que no haya pasado con el reloj, y cuenta en cuanto conecte.
+    const enPrueba = leerPuntero(h)?.prueba;
+    if (cargada.origen === 'actualizada' && enPrueba) prueba = { version: cargada.version, desde: Date.parse(enPrueba.desde) || Date.now() };
+    poner({ baileys: { version: cargada.version, origen: cargada.origen } });
     if (conApi) {
       try {
         const { iniciarApi } = await import('./api.mjs');
-        await iniciarApi({ home: h, servicio: { vincularDeNuevo, pausar, reanudar, desvincular } });
+        await iniciarApi({
+          home: h,
+          servicio: { vincularDeNuevo, pausar, reanudar, desvincular, buscarActualizacion, actualizarBaileys, revertirBaileys, estadoBaileys },
+        });
       } catch (e) {
         const error = String(e?.message || e);
         anotarRegistro({ evento: 'sin_api', error }, h);
@@ -615,7 +911,9 @@ export async function iniciarServicio({
     process.on('SIGTERM', alSenal);
     process.on('SIGINT', alSenal);
     await reabrir();
-    if (!hastaVincular) return { detener, vincularDeNuevo, pausar, reanudar, desvincular };
+    if (!hastaVincular) {
+      return { detener, vincularDeNuevo, pausar, reanudar, desvincular, buscarActualizacion, actualizarBaileys, revertirBaileys, estadoBaileys };
+    }
     return await new Promise((resolver, rechazar) => { finVinculado = { resolver, rechazar }; });
   } catch (e) {
     await detener();

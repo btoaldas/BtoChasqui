@@ -45,6 +45,8 @@
   const EXT_VIDEO = new Set(['mp4', 'webm', 'mov', 'mkv']);
   const LIMITE_CONTACTOS = 100;
   const PUNTUACION_FINAL_ENLACE = new Set(['.', ',', ';', ':', '!', '?', '»', '”', '’', ']']);
+  const RE_VERSION_WA = /^\d+\.\d+\.\d+$/;
+  const PREFIJO_RELEASE = 'https://github.com/btoaldas/BtoChasqui/';
 
   const estadoApp = {
     token: '',
@@ -90,6 +92,16 @@
     configActual: null,
     transcripcionEstado: null,
     transcripcionOrden: [],
+    soportaBaileys: null,
+    cargandoBaileys: false,
+    baileysInfo: null,
+    buscandoBaileys: false,
+    busquedaBaileysRealizada: false,
+    actualizacionDisponible: undefined,
+    actualizacionDescartada: false,
+    errorBaileys: '',
+    progresoBaileysLocal: null,
+    soportaNovedades: null,
   };
 
   /* ------------------------------------------------------------------ *
@@ -700,8 +712,12 @@
       cargarResumenContactos();
       cargarContactos($('input-buscar-contactos').value.trim());
     } else if (nombre === 'ajustes') {
+      cargarEstadoBaileys(false);
       cargarConfig().then(() => {
-        if (estadoApp.vista === 'ajustes') cargarEstadoTranscripcion(true);
+        if (estadoApp.vista === 'ajustes') {
+          cargarEstadoTranscripcion(true);
+          cargarNovedades();
+        }
       });
     }
   }
@@ -709,6 +725,310 @@
   /* ------------------------------------------------------------------ *
    * 1. Vincular / Estado
    * ------------------------------------------------------------------ */
+
+  function etiquetaOrigenVersionWa(origen) {
+    return ({
+      vigente: 'vigente',
+      guardada: 'guardada',
+      fabrica: 'de fábrica',
+      fija: 'fija',
+    })[origen] || '';
+  }
+
+  function etiquetaOrigenBaileys(origen) {
+    return origen === 'actualizada' ? 'actualizada' : origen === 'fabrica' ? 'de fábrica' : '';
+  }
+
+  function codigoErrorApi(err) {
+    if (!err) return '';
+    if (typeof err.codigo === 'string') return err.codigo;
+    if (err.datos && typeof err.datos.error === 'string') return err.datos.error;
+    return typeof err.message === 'string' ? err.message : String(err);
+  }
+
+  function errorBaileysLegible(error) {
+    const codigo = visibleTexto(error || '');
+    const mensajes = {
+      manifiesto_invalido: 'El manifiesto de compatibilidad no es válido.',
+      manifiesto_no_disponible: 'No se pudo consultar el manifiesto de compatibilidad.',
+      novedades_no_disponibles: 'No se pudo consultar la versión más reciente de BtoChasqui.',
+      actualizacion_desactivada: 'Las actualizaciones de Baileys están desactivadas en Ajustes.',
+      actualizacion_en_curso: 'Ya hay una actualización de Baileys en curso.',
+      no_hay_anterior: 'No hay una versión anterior disponible.',
+      servicio_no_disponible: 'El servicio de conexión no está disponible.',
+      actualizacion_requiere_conexion: 'Conecta WhatsApp antes de cambiar la versión de Baileys.',
+      oferta_cambiada: 'La actualización publicada cambió desde que la buscaste. Vuelve a buscarla.',
+      oferta_invalida: 'Vuelve a buscar la actualización antes de aceptarla.',
+      version_no_ofrecida: 'Esa versión ya no se ofrece. Vuelve a buscar la actualización.',
+      huella_invalida: 'Un paquete descargado no coincide con su huella: no se instaló nada.',
+      paquete_invalido: 'Un paquete descargado tiene un contenido no admitido: no se instaló nada.',
+      prueba_humo_fallida: 'La versión nueva no pasó la prueba previa: no se activó.',
+      descarga_fallida: 'No se pudieron descargar los paquetes. Revisa tu conexión a internet.',
+    };
+    if (mensajes[codigo]) return mensajes[codigo];
+    if (!codigo) return 'No se recibió un detalle del error.';
+    const legible = codigo.replace(/_/g, ' ');
+    return legible.charAt(0).toUpperCase() + legible.slice(1) + (/[.!?]$/.test(legible) ? '' : '.');
+  }
+
+  function normalizarNotasBaileys(notas) {
+    if (typeof notas === 'string') return visibleTexto(notas, true).trim();
+    if (Array.isArray(notas)) {
+      return notas.filter(n => typeof n === 'string').map(n => visibleTexto(n, true).trim()).filter(Boolean).join('\n');
+    }
+    return '';
+  }
+
+  function actualizarVisibilidadConexionConfig() {
+    const seccion = $('cfg-conexion-whatsapp');
+    if (seccion) seccion.hidden = estadoApp.soportaBaileys !== true;
+  }
+
+  function estadoIncluyeContratoBaileys(est) {
+    return Boolean(est && typeof est === 'object' && est.baileys && typeof est.baileys === 'object');
+  }
+
+  function renderizarProgresoBaileys(progreso) {
+    const caja = $('progreso-actualizacion-baileys');
+    const texto = $('progreso-actualizacion-baileys-texto');
+    if (!progreso || typeof progreso !== 'object' || !progreso.fase) {
+      caja.hidden = true;
+      texto.textContent = '';
+      caja.className = 'compatibilidad-progreso';
+      return;
+    }
+
+    const fase = String(progreso.fase);
+    const version = progreso.version ? visibleTexto(progreso.version) : '';
+    const conVersion = version ? ' ' + version : '';
+    const mensajes = {
+      descargando: `Descargando Baileys${conVersion}…`,
+      verificando: `Verificando la integridad de Baileys${conVersion}…`,
+      probando: `Probando Baileys${conVersion} antes de activarla…`,
+      conectando: `Conectando WhatsApp con Baileys${conVersion}…`,
+      lista: `Baileys${conVersion} está activa y conectada.`,
+      revertida: 'Se volvió a la versión anterior de Baileys.',
+      fallida: 'No se pudo completar la actualización de Baileys.',
+    };
+    let mensaje = mensajes[fase] || ('Estado de actualización: ' + visibleTexto(fase) + '.');
+    if ((fase === 'revertida' || fase === 'fallida') && progreso.error) {
+      mensaje += ' ' + errorBaileysLegible(progreso.error);
+    }
+    texto.textContent = mensaje;
+    caja.className = 'compatibilidad-progreso' +
+      (fase === 'fallida' ? ' compatibilidad-progreso-error' :
+        fase === 'lista' ? ' compatibilidad-progreso-sano' : '');
+    caja.hidden = false;
+  }
+
+  function renderizarAvisoBaileys(est, progreso) {
+    const caja = $('aviso-actualizacion-baileys');
+    const titulo = $('aviso-actualizacion-baileys-titulo');
+    const texto = $('aviso-actualizacion-baileys-texto');
+    const notas = $('aviso-actualizacion-baileys-notas');
+    const accionesBuscar = $('acciones-buscar-baileys');
+    const accionesActualizar = $('acciones-actualizar-baileys');
+
+    caja.hidden = true;
+    caja.className = 'aviso aviso-info aviso-actualizacion-baileys';
+    titulo.textContent = '';
+    texto.textContent = '';
+    notas.textContent = '';
+    notas.hidden = true;
+    accionesBuscar.hidden = true;
+    accionesActualizar.hidden = true;
+
+    if (progreso || estadoApp.actualizacionDescartada) return;
+
+    if (estadoApp.buscandoBaileys) {
+      titulo.textContent = 'Buscando actualización';
+      texto.textContent = 'Consultando las versiones de Baileys probadas para este motor…';
+      caja.hidden = false;
+      return;
+    }
+
+    if (estadoApp.errorBaileys) {
+      titulo.textContent = 'No se pudo buscar una actualización';
+      texto.textContent = errorBaileysLegible(estadoApp.errorBaileys);
+      caja.className = 'aviso aviso-error aviso-actualizacion-baileys';
+      caja.hidden = false;
+      return;
+    }
+
+    const disponible = estadoApp.actualizacionDisponible;
+    if (disponible && typeof disponible.version === 'string') {
+      const version = visibleTexto(disponible.version);
+      titulo.textContent = est && est.ofrecerActualizacion
+        ? 'WhatsApp cambió y esta versión no puede conectarse.'
+        : 'Hay una actualización probada de Baileys.';
+      texto.textContent = `Hay una actualización probada de Baileys (${version}). ¿Actualizar? Se guarda un respaldo de la actual.`;
+      const contenidoNotas = normalizarNotasBaileys(disponible.notas);
+      if (contenidoNotas) {
+        notas.textContent = 'Notas: ' + contenidoNotas;
+        notas.hidden = false;
+      }
+      accionesActualizar.hidden = false;
+      caja.className = 'aviso aviso-alerta aviso-actualizacion-baileys';
+      caja.hidden = false;
+      return;
+    }
+
+    if (estadoApp.busquedaBaileysRealizada) {
+      titulo.textContent = 'Sin actualización disponible';
+      texto.textContent = 'No hay una actualización probada todavía.';
+      caja.hidden = false;
+      return;
+    }
+
+    if (est && est.ofrecerActualizacion) {
+      titulo.textContent = 'WhatsApp cambió y esta versión no puede conectarse.';
+      texto.textContent = 'Busca si hay una actualización probada de Baileys para este motor.';
+      accionesBuscar.hidden = false;
+      caja.className = 'aviso aviso-alerta aviso-actualizacion-baileys';
+      caja.hidden = false;
+    }
+  }
+
+  function renderizarCompatibilidad(est) {
+    const seccion = $('compatibilidad-whatsapp');
+    actualizarVisibilidadConexionConfig();
+    if (estadoApp.soportaBaileys !== true) {
+      seccion.hidden = true;
+      return;
+    }
+
+    const info = estadoApp.baileysInfo || {};
+    const baileysEstado = est && est.baileys && typeof est.baileys === 'object' ? est.baileys : {};
+    const versionWa = est && est.versionWa ? visibleTexto(est.versionWa) : '—';
+    const origenWa = etiquetaOrigenVersionWa(est && est.origenVersionWa);
+    const versionBaileys = baileysEstado.version || info.actual;
+    const origenBaileys = baileysEstado.origen || info.origen;
+
+    $('version-whatsapp-web').textContent = 'WhatsApp Web ' + versionWa + (origenWa ? ` (${origenWa})` : '');
+    $('version-baileys').textContent = 'Baileys ' + (versionBaileys ? visibleTexto(versionBaileys) : '—') +
+      (etiquetaOrigenBaileys(origenBaileys) ? ` (${etiquetaOrigenBaileys(origenBaileys)})` : '');
+
+    const progreso = (est && est.actualizacionBaileys) || info.actualizacionBaileys || estadoApp.progresoBaileysLocal;
+    renderizarProgresoBaileys(progreso);
+    renderizarAvisoBaileys(est, progreso);
+
+    const puedeRevertir = info.origen === 'actualizada' || Boolean(info.anterior);
+    $('btn-revertir-baileys').hidden = !puedeRevertir;
+    seccion.hidden = false;
+  }
+
+  async function cargarEstadoBaileys(mostrarError) {
+    if (estadoApp.soportaBaileys === false || estadoApp.cargandoBaileys) return;
+    estadoApp.cargandoBaileys = true;
+    try {
+      const info = await api('/api/baileys');
+      if (!info || typeof info !== 'object') throw new Error('respuesta_invalida');
+      estadoApp.soportaBaileys = true;
+      estadoApp.baileysInfo = info;
+      renderizarCompatibilidad(estadoApp.ultimoEstado);
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      if (err.status === 404) {
+        estadoApp.soportaBaileys = false;
+        $('compatibilidad-whatsapp').hidden = true;
+        actualizarVisibilidadConexionConfig();
+      } else if (mostrarError && estadoApp.soportaBaileys === true) {
+        estadoApp.errorBaileys = codigoErrorApi(err);
+        renderizarCompatibilidad(estadoApp.ultimoEstado);
+      }
+    } finally {
+      estadoApp.cargandoBaileys = false;
+    }
+  }
+
+  async function buscarActualizacionBaileys() {
+    if (estadoApp.soportaBaileys !== true || estadoApp.buscandoBaileys) return;
+    estadoApp.actualizacionDescartada = false;
+    estadoApp.buscandoBaileys = true;
+    estadoApp.busquedaBaileysRealizada = false;
+    estadoApp.actualizacionDisponible = undefined;
+    estadoApp.errorBaileys = '';
+    $('btn-buscar-baileys').disabled = true;
+    $('btn-buscar-baileys-aviso').disabled = true;
+    renderizarCompatibilidad(estadoApp.ultimoEstado);
+    try {
+      const resultado = await api('/api/baileys/buscar', { method: 'POST', body: {} });
+      estadoApp.actualizacionDisponible = resultado && resultado.disponible &&
+        typeof resultado.disponible.version === 'string' ? resultado.disponible : null;
+      estadoApp.busquedaBaileysRealizada = true;
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      if (err.status === 404) {
+        estadoApp.soportaBaileys = false;
+        $('compatibilidad-whatsapp').hidden = true;
+        actualizarVisibilidadConexionConfig();
+      } else {
+        estadoApp.errorBaileys = codigoErrorApi(err);
+      }
+    } finally {
+      estadoApp.buscandoBaileys = false;
+      $('btn-buscar-baileys').disabled = false;
+      $('btn-buscar-baileys-aviso').disabled = false;
+      renderizarCompatibilidad(estadoApp.ultimoEstado);
+    }
+  }
+
+  async function actualizarBaileysDesdePanel() {
+    const disponible = estadoApp.actualizacionDisponible;
+    if (!disponible || typeof disponible.version !== 'string') return;
+    const btn = $('btn-actualizar-baileys');
+    btn.disabled = true;
+    estadoApp.errorBaileys = '';
+    try {
+      await api('/api/baileys/actualizar', { method: 'POST', body: { version: disponible.version, oferta: disponible.oferta } });
+      estadoApp.actualizacionDescartada = true;
+      estadoApp.actualizacionDisponible = undefined;
+      estadoApp.busquedaBaileysRealizada = false;
+      estadoApp.progresoBaileysLocal = { fase: 'descargando', version: disponible.version, error: null };
+      mostrarToast('Actualización de Baileys iniciada.');
+      renderizarCompatibilidad(estadoApp.ultimoEstado);
+      await cargarEstado();
+      await cargarEstadoBaileys(false);
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      estadoApp.errorBaileys = codigoErrorApi(err);
+      estadoApp.actualizacionDescartada = false;
+      renderizarCompatibilidad(estadoApp.ultimoEstado);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function descartarActualizacionBaileys() {
+    estadoApp.actualizacionDescartada = true;
+    estadoApp.errorBaileys = '';
+    renderizarCompatibilidad(estadoApp.ultimoEstado);
+  }
+
+  async function revertirBaileysDesdePanel() {
+    const info = estadoApp.baileysInfo || {};
+    const anterior = info.anterior && info.anterior.version ? ` ${visibleTexto(info.anterior.version)}` : '';
+    const confirmado = window.confirm(`¿Volver a la versión anterior de Baileys${anterior}? La sesión de WhatsApp se conserva.`);
+    if (!confirmado) return;
+
+    const btn = $('btn-revertir-baileys');
+    btn.disabled = true;
+    estadoApp.errorBaileys = '';
+    try {
+      await api('/api/baileys/revertir', { method: 'POST', body: {} });
+      estadoApp.progresoBaileysLocal = { fase: 'conectando', version: info.anterior && info.anterior.version, error: null };
+      mostrarToast('Volviendo a la versión anterior de Baileys…');
+      await cargarEstado();
+      await cargarEstadoBaileys(false);
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      estadoApp.errorBaileys = codigoErrorApi(err);
+      estadoApp.actualizacionDescartada = false;
+      renderizarCompatibilidad(estadoApp.ultimoEstado);
+    } finally {
+      btn.disabled = false;
+    }
+  }
 
   function actualizarPildoraEstado(est) {
     const pildora = $('estado-pildora');
@@ -746,6 +1066,9 @@
     } else if (estado === 'sesion_cerrada') {
       clase = 'estado-pildora-error';
       etiqueta = 'Sesión cerrada';
+    } else if (estado === 'version_rechazada') {
+      clase = 'estado-pildora-error';
+      etiqueta = 'Versión rechazada';
     } else {
       etiqueta = estado;
     }
@@ -757,6 +1080,7 @@
   function renderizarEstado(est) {
     estadoApp.ultimoEstado = est;
     actualizarPildoraEstado(est);
+    renderizarCompatibilidad(est);
 
     const bloqueQr = $('bloque-qr');
     const bloqueRevincular = $('bloque-revincular');
@@ -837,6 +1161,20 @@
       return;
     }
 
+    if (estado === 'version_rechazada') {
+      bloqueTransicion.hidden = false;
+      $('transicion-titulo').textContent = 'Versión de WhatsApp rechazada';
+      $('transicion-texto').textContent = 'WhatsApp rechazó esta versión. Ya se probó con la versión vigente.';
+      const errEl = $('transicion-error');
+      if (est && est.ultimoError) {
+        errEl.textContent = 'Detalle: ' + visibleTexto(est.ultimoError);
+        errEl.hidden = false;
+      } else {
+        errEl.hidden = true;
+      }
+      return;
+    }
+
     // iniciando | conectando | reconectando | otro
     bloqueTransicion.hidden = false;
     const titulos = {
@@ -851,7 +1189,7 @@
         : 'Espera unos segundos. Esta pantalla se actualiza automáticamente.';
     const errEl = $('transicion-error');
     if (est && est.ultimoError) {
-      errEl.textContent = 'Último aviso: ' + est.ultimoError;
+      errEl.textContent = 'Último aviso: ' + visibleTexto(est.ultimoError);
       errEl.hidden = false;
     } else {
       errEl.hidden = true;
@@ -914,11 +1252,14 @@
       estadoApp.timerEstado = null;
     }
     const estado = est && est.estado ? est.estado : '';
+    const faseActualizacion = est && est.actualizacionBaileys && est.actualizacionBaileys.fase;
+    const actualizando = faseActualizacion && !['lista', 'revertida', 'fallida'].includes(faseActualizacion);
     const rapido =
       estado === 'esperando_qr' ||
       estado === 'iniciando' ||
       estado === 'conectando' ||
-      estado === 'reconectando';
+      estado === 'reconectando' ||
+      actualizando;
     const intervalo = rapido ? 3000 : 15000;
     estadoApp.timerEstado = window.setTimeout(() => {
       if (estadoApp.token) cargarEstado();
@@ -930,6 +1271,12 @@
       const est = await api('/api/estado');
       mostrarAviso('aviso-estado', '');
       renderizarEstado(est);
+      if (estadoIncluyeContratoBaileys(est)) {
+        cargarEstadoBaileys(false);
+      } else if (estadoApp.soportaBaileys === null) {
+        estadoApp.soportaBaileys = false;
+        renderizarCompatibilidad(est);
+      }
       programarSiguienteEstado(est);
     } catch (err) {
       if (err.tipo === 'auth') return;
@@ -3869,6 +4216,75 @@
     }
   }
 
+  function actualizarCampoVersionWa() {
+    const fija = $('cfg-version-wa-modo').value === 'fija';
+    const campo = $('cfg-version-wa-fija');
+    campo.disabled = !fija;
+    campo.required = fija;
+    if (!fija) campo.setCustomValidity('');
+  }
+
+  function validarVersionWaFija() {
+    const campo = $('cfg-version-wa-fija');
+    if ($('cfg-version-wa-modo').value !== 'fija') {
+      campo.setCustomValidity('');
+      return true;
+    }
+    const valida = RE_VERSION_WA.test(campo.value.trim());
+    campo.setCustomValidity(valida ? '' : 'Escribe una versión con formato a.b.c, usando solo números.');
+    return valida;
+  }
+
+  function urlNovedadSegura(valor) {
+    if (typeof valor !== 'string' || !valor.startsWith(PREFIJO_RELEASE)) return null;
+    try {
+      const url = new URL(valor);
+      if (url.protocol !== 'https:' || url.hostname !== 'github.com' ||
+          !url.pathname.startsWith('/btoaldas/BtoChasqui/')) return null;
+      return url.href;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function ocultarNovedades() {
+    const caja = $('aviso-novedades');
+    caja.hidden = true;
+    caja.replaceChildren();
+  }
+
+  async function cargarNovedades() {
+    ocultarNovedades();
+    if (estadoApp.soportaNovedades === false || !$('cfg-avisar-novedades').checked) return;
+    try {
+      const novedades = await api('/api/novedades');
+      estadoApp.soportaNovedades = true;
+      if (!novedades || novedades.avisar === false || !novedades.hayNueva) return;
+      const href = urlNovedadSegura(novedades.url);
+      if (!href) return;
+      const actual = novedades.actual ? visibleTexto(novedades.actual) : '';
+      const ultima = novedades.ultima ? visibleTexto(novedades.ultima) : '';
+      const caja = $('aviso-novedades');
+      const texto = ultima
+        ? `Hay una versión nueva de BtoChasqui (${ultima})${actual ? `; tienes la ${actual}` : ''}. `
+        : 'Hay una versión nueva de BtoChasqui. ';
+      caja.replaceChildren(
+        document.createTextNode(texto),
+        el('a', {
+          class: 'burbuja-enlace',
+          href,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          text: 'Ver la versión en GitHub',
+        })
+      );
+      caja.hidden = false;
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      if (err.status === 404) estadoApp.soportaNovedades = false;
+    }
+  }
+
   function actualizarAlertaAutomatica() {
     const seleccionada = document.querySelector('input[name="aprobacion"]:checked');
     const esAuto = seleccionada && seleccionada.value === 'automatica';
@@ -3891,6 +4307,18 @@
     $('cfg-media').checked = cfg.descargarMedia !== false;
     const gruposCfg = cfg.grupos && typeof cfg.grupos === 'object' ? cfg.grupos : {};
     $('cfg-grupos-permitir-envio').checked = Boolean(gruposCfg.permitirEnvio);
+
+    const whatsapp = cfg.whatsapp && typeof cfg.whatsapp === 'object' ? cfg.whatsapp : {};
+    const versionWa = typeof whatsapp.versionWa === 'string' ? whatsapp.versionWa : 'auto';
+    const versionFija = versionWa !== 'auto' && RE_VERSION_WA.test(versionWa);
+    $('cfg-version-wa-modo').value = versionFija ? 'fija' : 'auto';
+    $('cfg-version-wa-fija').value = versionFija ? versionWa : '';
+    $('cfg-actualizar-baileys').value = whatsapp.actualizarBaileys === 'nunca' ? 'nunca' : 'preguntar';
+    const actualizaciones = cfg.actualizaciones && typeof cfg.actualizaciones === 'object' ? cfg.actualizaciones : {};
+    $('cfg-avisar-novedades').checked = actualizaciones.avisar === true;
+    actualizarCampoVersionWa();
+    validarVersionWaFija();
+    actualizarVisibilidadConexionConfig();
 
     const trans = cfg.transcripcion && typeof cfg.transcripcion === 'object' ? cfg.transcripcion : {};
     $('cfg-trans-activa').checked = Boolean(trans.activa);
@@ -3931,6 +4359,10 @@
 
   async function guardarConfig(ev) {
     ev.preventDefault();
+    if (!validarVersionWaFija()) {
+      $('cfg-version-wa-fija').reportValidity();
+      return;
+    }
     const btn = $('btn-guardar-ajustes');
     btn.disabled = true;
 
@@ -3955,6 +4387,15 @@
         comando: $('cfg-trans-comando').value.trim(),
       },
     };
+    if (estadoApp.soportaBaileys === true) {
+      cambios.whatsapp = {
+        versionWa: $('cfg-version-wa-modo').value === 'fija' ? $('cfg-version-wa-fija').value.trim() : 'auto',
+        actualizarBaileys: $('cfg-actualizar-baileys').value === 'nunca' ? 'nunca' : 'preguntar',
+      };
+      cambios.actualizaciones = {
+        avisar: $('cfg-avisar-novedades').checked,
+      };
+    }
 
     try {
       const guardado = await api('/api/config', { method: 'PUT', body: cambios });
@@ -3970,6 +4411,7 @@
         };
       }
       await cargarEstadoTranscripcion(true);
+      await cargarNovedades();
       mostrarToast('Ajustes guardados.');
     } catch (err) {
       if (err.tipo === 'auth') return;
@@ -4023,6 +4465,11 @@
     });
 
     $('btn-refrescar-estado').addEventListener('click', () => cargarEstado());
+    $('btn-buscar-baileys').addEventListener('click', buscarActualizacionBaileys);
+    $('btn-buscar-baileys-aviso').addEventListener('click', buscarActualizacionBaileys);
+    $('btn-actualizar-baileys').addEventListener('click', actualizarBaileysDesdePanel);
+    $('btn-ahora-no-baileys').addEventListener('click', descartarActualizacionBaileys);
+    $('btn-revertir-baileys').addEventListener('click', revertirBaileysDesdePanel);
     $('btn-generar-qr').addEventListener('click', () => solicitarNuevoQr());
     $('btn-desconectar').addEventListener('click', () => pausarConexion());
     $('btn-conectar').addEventListener('click', () => reanudarConexion());
@@ -4164,12 +4611,21 @@
     for (const radio of document.querySelectorAll('input[name="aprobacion"]')) {
       radio.addEventListener('change', actualizarAlertaAutomatica);
     }
+    $('cfg-version-wa-modo').addEventListener('change', () => {
+      actualizarCampoVersionWa();
+      validarVersionWaFija();
+    });
+    $('cfg-version-wa-fija').addEventListener('input', validarVersionWaFija);
+    $('cfg-avisar-novedades').addEventListener('change', () => {
+      if (!$('cfg-avisar-novedades').checked) ocultarNovedades();
+    });
     $('form-ajustes').addEventListener('submit', guardarConfig);
     $('btn-recargar-ajustes').addEventListener('click', async () => {
       if (estadoApp.configActual) rellenarFormularioConfig(estadoApp.configActual);
       else await cargarConfig();
       mostrarAviso('aviso-ajustes', '');
       await cargarEstadoTranscripcion(true);
+      await cargarNovedades();
     });
 
     for (const btn of document.querySelectorAll('[data-copiar]')) {

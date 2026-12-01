@@ -80,14 +80,20 @@ function subirChunked(base, camino, cabeceras, trozos) {
       });
     });
     req.on('error', e => {
-      // Si el servidor cortó la conexión tras responder 413, se ignora el EPIPE tardío.
+      // Si el servidor cortó la conexión tras responder, se ignora el EPIPE tardío.
       if (!['EPIPE', 'ECONNRESET'].includes(e.code)) falla(e);
     });
-    for (const trozo of trozos) {
-      if (req.destroyed) break;
-      req.write(trozo);
-    }
-    if (!req.destroyed) req.end();
+    // El servidor responde al ver las cabeceras, sin leer el cuerpo: si se escribe antes
+    // de leer esa respuesta, el corte de la conexión puede llevársela y la prueba se cuelga.
+    req.flushHeaders();
+    req.once('response', () => req.destroyed || req.end());
+    setTimeout(() => {
+      for (const trozo of trozos) {
+        if (req.destroyed || req.writableEnded) break;
+        req.write(trozo);
+      }
+      if (!req.destroyed && !req.writableEnded) req.end();
+    }, 500);
   });
 }
 

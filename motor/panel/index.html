@@ -141,6 +141,41 @@
 
         <div id="aviso-estado" class="aviso" hidden></div>
 
+        <section id="compatibilidad-whatsapp" class="tarjeta compatibilidad-whatsapp" aria-labelledby="compatibilidad-titulo" hidden>
+          <div class="compatibilidad-cabecera">
+            <div>
+              <h2 id="compatibilidad-titulo">Versiones de conexión</h2>
+              <div class="versiones-conexion" aria-live="polite">
+                <p id="version-whatsapp-web">WhatsApp Web —</p>
+                <p id="version-baileys">Baileys —</p>
+              </div>
+            </div>
+            <button id="btn-buscar-baileys" type="button" class="btn btn-peq btn-secundario">Buscar actualización</button>
+          </div>
+
+          <div id="aviso-actualizacion-baileys" class="aviso-actualizacion-baileys" role="status" aria-live="polite" hidden>
+            <strong id="aviso-actualizacion-baileys-titulo"></strong>
+            <p id="aviso-actualizacion-baileys-texto"></p>
+            <p id="aviso-actualizacion-baileys-notas" class="notas-actualizacion" hidden></p>
+            <div id="acciones-buscar-baileys" class="acciones-fila" hidden>
+              <button id="btn-buscar-baileys-aviso" type="button" class="btn btn-primario">Buscar actualización</button>
+            </div>
+            <div id="acciones-actualizar-baileys" class="acciones-fila" hidden>
+              <button id="btn-actualizar-baileys" type="button" class="btn btn-primario">Actualizar</button>
+              <button id="btn-ahora-no-baileys" type="button" class="btn btn-secundario">Ahora no</button>
+            </div>
+          </div>
+
+          <div id="progreso-actualizacion-baileys" class="compatibilidad-progreso" role="status" aria-live="polite" hidden>
+            <strong>Actualización de Baileys</strong>
+            <p id="progreso-actualizacion-baileys-texto"></p>
+          </div>
+
+          <div class="acciones-fila compatibilidad-acciones">
+            <button id="btn-revertir-baileys" type="button" class="btn btn-peq btn-secundario" hidden>Volver a la versión anterior</button>
+          </div>
+        </section>
+
         <!-- Panel QR -->
         <div id="bloque-qr" class="tarjeta bloque-qr" hidden>
           <div class="qr-columnas">
@@ -618,6 +653,44 @@
             <div id="aviso-grupos-envio" class="aviso aviso-alerta" role="note">
               Lo que escribas en un grupo lo verán todos sus miembros. Tu agente de IA solo podrá proponer mensajes a grupos, siempre con tu aprobación.
             </div>
+          </fieldset>
+
+          <fieldset id="cfg-conexion-whatsapp" class="grupo-campo conexion-whatsapp-config" hidden>
+            <legend>Conexión con WhatsApp</legend>
+            <div class="grid-campos">
+              <div class="campo-bloque">
+                <label for="cfg-version-wa-modo">Versión de WhatsApp Web</label>
+                <select id="cfg-version-wa-modo" name="versionWaModo" class="campo">
+                  <option value="auto">Automática</option>
+                  <option value="fija">Fija</option>
+                </select>
+                <p class="campo-ayuda">Automática consulta la versión vigente y conserva la última que funcionó.</p>
+              </div>
+              <div class="campo-bloque">
+                <label for="cfg-version-wa-fija">Versión fija (a.b.c)</label>
+                <input id="cfg-version-wa-fija" name="versionWaFija" type="text" class="campo campo-mono" inputmode="numeric" pattern="[0-9]+\.[0-9]+\.[0-9]+" placeholder="Ej.: 2.3000.1025091846" disabled>
+                <p class="campo-ayuda">Se usa solo al elegir Fija.</p>
+              </div>
+            </div>
+
+            <div class="campo-bloque conexion-opcion">
+              <label for="cfg-actualizar-baileys">Ofrecer actualizaciones de Baileys</label>
+              <select id="cfg-actualizar-baileys" name="actualizarBaileys" class="campo">
+                <option value="preguntar">Preguntar</option>
+                <option value="nunca">Nunca</option>
+              </select>
+              <p class="campo-ayuda">Nunca se actualiza sin que pulses Actualizar en la vista Estado.</p>
+            </div>
+
+            <div class="campo-check">
+              <input id="cfg-avisar-novedades" name="avisarNovedades" type="checkbox">
+              <div>
+                <label for="cfg-avisar-novedades">Avisar cuando haya una versión nueva de BtoChasqui</label>
+                <p class="campo-ayuda">Apagado de fábrica. Solo muestra un aviso; la instalación sigue siendo manual.</p>
+              </div>
+            </div>
+
+            <div id="aviso-novedades" class="aviso aviso-info" role="status" hidden></div>
           </fieldset>
 
           <fieldset id="cfg-transcripcion" class="grupo-campo transcripcion-config">

@@ -139,6 +139,22 @@ Otra herramienta puede usar la API local (`127.0.0.1:7979`) con el token de
   - Uno respalda al otro, en el orden que elijas.
   - También vale un comando propio.
 
+## Cuando WhatsApp cambia
+
+- Al conectar, BtoChasqui pide la versión vigente de WhatsApp Web. Si WhatsApp la
+  rechaza, reintenta una vez y, si sigue rechazada, lo dice en «Vincular / Estado».
+- Si hace falta una biblioteca de conexión (Baileys) más nueva, el panel la ofrece:
+  «¿Actualizar? Se guarda un respaldo de la actual». Nada se instala sin que pulses
+  **Actualizar**, y puedes apagar la oferta en Ajustes.
+  - Solo se ofrecen versiones probadas, listadas en `compatibilidad.json`, que va
+    firmado. Cada paquete se descarga de npm y se comprueba su huella antes de
+    usarlo.
+  - Antes de probarla se guarda una copia de la sesión. Si en 2 minutos no conecta,
+    vuelve sola a la anterior, y siempre puedes pulsar «Volver a la versión
+    anterior».
+- Opcional y apagado de fábrica: aviso cuando haya una versión nueva de BtoChasqui.
+  Solo avisa; instalarla es decisión tuya.
+
 ## Desinstalar
 
 ```sh
@@ -151,7 +167,7 @@ Quita el arranque automático y la orden `btochasqui`. **No borra tus datos**
 
 ## Estado
 
-- Versión 0.4.1, en desarrollo.
+- Versión 0.5.0, en desarrollo.
 - Probado en macOS (Apple Silicon). Linux (deb) probado en contenedor y motor de
   Windows probado en una VM; los instaladores no van firmados.
 

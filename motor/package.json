@@ -1,6 +1,6 @@
 {
   "name": "btochasqui",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "WhatsApp para cualquier agente de IA: servicio, API local, CLI, MCP y panel",
   "private": true,
   "type": "module",

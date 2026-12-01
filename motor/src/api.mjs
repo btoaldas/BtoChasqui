@@ -7,9 +7,10 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
 import {
-  homeDefecto, rutas, pruebaIdentidad, leerConfig, guardarConfig, leerToken, leerEstado, leerMensajes,
+  homeDefecto, rutas, pruebaIdentidad, leerConfig, guardarConfig, leerToken, leerEstado, leerMensajes, VERSION,
   crearTrabajo, crearTrabajoDesdeBytes, moverTrabajo, listarBandeja, RE_JID_GRUPO, validarDestino,
 } from './datos.mjs';
+import { compararVersion, RE_OFERTA } from './baileys.mjs';
 import { resolverLid } from './mensajes.mjs';
 import { transcribir, estadoMotores, leerCacheTranscripcion } from './transcribir.mjs';
 import {
@@ -65,6 +66,10 @@ const ESTADO_POR_CODIGO = {
   envio_a_grupos_desactivado: 403,
   desvincular_requiere_conexion: 409,
   desvincular_fallido: 502,
+  // Baileys (006): el ajuste manda, y una a la vez; el manifiesto roto no es lo mismo que no haberlo podido leer.
+  actualizacion_desactivada: 403, actualizacion_en_curso: 409, actualizacion_requiere_conexion: 409, no_hay_anterior: 409,
+  servicio_detenido: 503,
+  manifiesto_invalido: 502, manifiesto_no_disponible: 503, novedades_no_disponibles: 502,
   no_existe: 404, archivo_no_existe: 404, contacto_no_encontrado: 404, contacto_no_existe: 404,
   adjunto_demasiado_grande: 413,
   disco_insuficiente: 507,
@@ -256,6 +261,89 @@ async function desvincular({ servicio, home }) {
   if (!servicio?.desvincular) throw new Fallo(503, 'servicio_no_disponible');
   await servicio.desvincular();
   return { ok: true, estado: leerEstado(home).estado };
+}
+
+// ---- Baileys (006): solo el panel busca, actualiza o revierte ----------------------
+// Sin servicio (CLI y MCP no lo traen) no hay nada que consultar: el servicio es quien
+// sabe qué Baileys carga y quien instala.
+const delServicio = (servicio, metodo) => {
+  if (!servicio?.[metodo]) throw new Fallo(503, 'servicio_no_disponible');
+  return servicio[metodo];
+};
+
+async function estadoBaileys({ servicio }) {
+  return delServicio(servicio, 'estadoBaileys')();
+}
+
+async function buscarBaileys({ servicio }) {
+  const { disponible } = await delServicio(servicio, 'buscarActualizacion')();
+  return { disponible };
+}
+
+// La actualización va atada a lo que el panel vio al buscar: `oferta` es la huella de esa
+// entrada del manifiesto, y el servicio no instala con ella otra de igual número de versión.
+async function actualizarBaileys({ servicio, cuerpo, res }) {
+  if (typeof cuerpo.oferta !== 'string' || !RE_OFERTA.test(cuerpo.oferta)) throw new Fallo(400, 'oferta_invalida');
+  await delServicio(servicio, 'actualizarBaileys')(cuerpo.version, cuerpo.oferta);
+  // La instalación sigue en segundo plano; su progreso va en estado.json (actualizacionBaileys).
+  json(res, 202, { estado: 'actualizando' });
+}
+
+async function revertirBaileys({ servicio, home }) {
+  await delServicio(servicio, 'revertirBaileys')();
+  return { ok: true, baileys: leerEstado(home).baileys };
+}
+
+// Aviso de versión nueva de BtoChasqui (RF-04): solo consulta, instala el usuario. El
+// resultado se guarda 6 h en memoria para no pedírselo a GitHub en cada carga del panel
+// (y no agotar su cupo); un fallo se reintentaría antes, pero tampoco en cada petición.
+const URL_NOVEDADES = 'https://api.github.com/repos/btoaldas/BtoChasqui/releases/latest';
+const URL_RELEASE = 'https://github.com/btoaldas/BtoChasqui/';
+const NOVEDADES = { cacheMs: 6 * 60 * 60_000, reintentoMs: 5 * 60_000, timeoutMs: 10_000, maxBytes: 1024 * 1024 };
+// Una etiqueta de versión limpia (vN.N.N): con ella se construye el enlace que enseña el panel.
+const RE_TAG = /^v\d+\.\d+\.\d+$/;
+
+// Una caché por API (muere con el proceso). Las opciones son para las pruebas.
+function crearNovedades({
+  url = URL_NOVEDADES, fetch: traer = globalThis.fetch,
+  cacheMs = NOVEDADES.cacheMs, reintentoMs = NOVEDADES.reintentoMs, timeoutMs = NOVEDADES.timeoutMs,
+} = {}) {
+  let cache = null; // { ts, datos } o { ts, fallo }
+  return async home => {
+    // Apagado no se sale a la red, ni se sirve lo que pudiera quedar cacheado.
+    if (!leerConfig(home).actualizaciones.avisar) return { avisar: false };
+    const ahora = Date.now();
+    if (cache && ahora - cache.ts < (cache.fallo ? reintentoMs : cacheMs)) {
+      if (cache.fallo) throw cache.fallo;
+      return cache.datos;
+    }
+    try {
+      const r = await traer(url, {
+        signal: AbortSignal.timeout(timeoutMs), redirect: 'error', // no sigue redirecciones
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': `BtoChasqui ${VERSION}` }, // GitHub exige User-Agent
+      });
+      if (!r.ok) throw new Error(`http_${r.status}`);
+      // El cuerpo se corta al pasar el tope: no se lee entero para descubrir que sobra.
+      const trozos = [];
+      let total = 0;
+      for await (const trozo of r.body) {
+        total += trozo.length;
+        if (total > NOVEDADES.maxBytes) throw new Error('demasiado_grande');
+        trozos.push(trozo);
+      }
+      const release = JSON.parse(Buffer.concat(trozos).toString('utf8'));
+      // Solo vale una etiqueta de versión limpia, y con ella se construye el enlace: lo demás
+      // que venga en la respuesta (como html_url) no manda en el panel.
+      const tag = typeof release?.tag_name === 'string' && RE_TAG.test(release.tag_name) ? release.tag_name : null;
+      if (!tag) throw new Error('respuesta_invalida');
+      const ultima = tag.slice(1);
+      cache = { ts: ahora, datos: { actual: VERSION, ultima, url: `${URL_RELEASE}releases/tag/${tag}`, hayNueva: compararVersion(ultima, VERSION) > 0 } };
+      return cache.datos;
+    } catch {
+      cache = { ts: ahora, fallo: new Fallo(502, 'novedades_no_disponibles') };
+      throw cache.fallo;
+    }
+  };
 }
 
 // El agente busca como siempre (20 resultados); la libreta completa y los límites
@@ -600,6 +688,11 @@ const RUTAS = [
   { metodo: 'POST', patron: /^\/api\/transcripcion\/modelos\/([^/]+)\/descargar$/, panel: true, manejador: modeloDescargar },
   { metodo: 'POST', patron: /^\/api\/transcripcion\/modelos\/([^/]+)\/pausar$/, panel: true, manejador: modeloPausar },
   { metodo: 'DELETE', patron: /^\/api\/transcripcion\/modelos\/([^/]+)$/, panel: true, manejador: modeloQuitar },
+  { metodo: 'GET', patron: '/api/baileys', panel: true, manejador: estadoBaileys },
+  { metodo: 'POST', patron: '/api/baileys/buscar', panel: true, manejador: buscarBaileys },
+  { metodo: 'POST', patron: '/api/baileys/actualizar', panel: true, manejador: actualizarBaileys },
+  { metodo: 'POST', patron: '/api/baileys/revertir', panel: true, manejador: revertirBaileys },
+  { metodo: 'GET', patron: '/api/novedades', panel: true, manejador: c => c.novedades(c.home) },
 ];
 const coincide = (patron, camino) => (typeof patron === 'string' ? patron === camino : patron.test(camino));
 
@@ -674,9 +767,12 @@ async function atender(req, res, ctx) {
 
 // Escucha solo en 127.0.0.1:<config.puerto>. `servicio` es el que mantiene la
 // conexión (puede faltar: CLI y MCP no lo necesitan); `dirPanel` es solo para pruebas.
-export async function iniciarApi({ home = homeDefecto(), servicio = null, dirPanel = DIR_PANEL, opcionesModelos = undefined } = {}) {
+// `opcionesModelos` y `opcionesNovedades` también (catálogo de modelos; URL, fetch y
+// plazos del aviso de versiones).
+export async function iniciarApi({ home = homeDefecto(), servicio = null, dirPanel = DIR_PANEL, opcionesModelos = undefined, opcionesNovedades = undefined } = {}) {
   const puerto = leerConfig(home).puerto;
-  const servidor = http.createServer((req, res) => atender(req, res, { home, servicio, dirPanel, puerto, opcionesModelos }));
+  const novedades = crearNovedades(opcionesNovedades);
+  const servidor = http.createServer((req, res) => atender(req, res, { home, servicio, dirPanel, puerto, opcionesModelos, novedades }));
   await new Promise((ok, falla) => {
     servidor.once('error', falla);
     servidor.listen(puerto, '127.0.0.1', () => {
