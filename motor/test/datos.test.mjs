@@ -7,6 +7,34 @@ import * as d from '../src/datos.mjs';
 
 const tmpHome = () => fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-datos-'));
 
+test('007: asistente apagado, fusión anidada, validación estricta y pendientes forzados', () => {
+  const h = tmpHome(); const r = d.prepararHome(h);
+  const a = d.leerConfig(h).asistente;
+  assert.equal(a.activo, false);
+  assert.equal(a.quien, 'contactos');
+  assert.deepEqual(a.acuse, { activo: false, texto: '' });
+  assert.equal(a.conversacionesHora, 12);
+  assert.equal(a.turnosHora, 30);
+  assert.deepEqual([a.vista, a.siFalta, a.abrir, a.avisar], ['app', 'terminal', 'sin_teclear', true]);
+  assert.ok(fs.statSync(r.asistente).isDirectory());
+  if (process.platform !== 'win32') assert.equal(fs.statSync(r.asistente).mode & 0o777, 0o700);
+  d.guardarConfig({ asistente: { nombre: 'Cláudia', acuse: { texto: 'Recibido' } } }, h);
+  d.guardarConfig({ asistente: { acuse: { activo: true } } }, h);
+  assert.deepEqual(d.leerConfig(h).asistente.acuse, { activo: true, texto: 'Recibido' });
+  for (const cambio of [null, [], { activo: 'si' }, { nombre: 'ab' }, { nombre: 'dos palabras' },
+    { nombre: 'a'.repeat(21) }, { ia: 'inexistente' }, { modelo: '--tools=Write' }, { modelo: 'x;z' },
+    { quien: 'nadie' }, { lista: ['+593990000001'] }, { lista: Array(201).fill('593990000001') },
+    { grupos: 1 }, { turnosHora: 0 }, { conversacionesHora: 201 }, { acuse: { texto: '' } },
+    { acuse: { texto: 'x'.repeat(501) } }, { acuse: { otra: true } }, { otra: true },
+    { vista: 'otra' }, { siFalta: 'app' }, { abrir: 'a_veces' }, { avisar: 1 }]) {
+    assert.throws(() => d.guardarConfig({ asistente: cambio }, h), /config_invalida/, JSON.stringify(cambio));
+  }
+  d.guardarConfig({ aprobacion: 'automatica' }, h);
+  const trabajo = d.crearTrabajo({ to: '593990000001', text: 'Borrador' }, { home: h, forzarPendiente: true });
+  assert.equal(trabajo.estado, 'pendiente');
+  assert.equal(d.listarBandeja(h).salida.length, 0);
+});
+
 test('prepararHome crea carpetas, tokens 600 y es idempotente', () => {
   const h = tmpHome();
   const r = d.prepararHome(h);

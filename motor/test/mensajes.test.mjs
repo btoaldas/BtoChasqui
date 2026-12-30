@@ -55,8 +55,28 @@ test('tipoDe ignora las claves de servicio al decidir el tipo', () => {
   assert.equal(tipoDe({}), '?');
   assert.equal(tipoDe(undefined), '?');
   assert.deepEqual(TIPOS_MEDIA, {
-    imageMessage: 'jpg', videoMessage: 'mp4', audioMessage: 'ogg', documentMessage: 'bin', stickerMessage: 'webp',
+    imageMessage: 'jpg', videoMessage: 'mp4', ptvMessage: 'mp4', audioMessage: 'ogg', documentMessage: 'bin', stickerMessage: 'webp',
   });
+});
+
+test('007 CA-08: álbum, video circular, contactos y ubicaciones conservan su contenido', () => {
+  const fotos = ['primera', 'segunda'].map(caption => ({ associatedChildMessage: {
+    message: { imageMessage: { caption, mimetype: 'image/jpeg' } },
+  } }));
+  assert.deepEqual(fotos.map(m => extraerTexto(desenvolver(m))), ['primera', 'segunda']);
+  assert.ok(fotos.every(m => tipoDe(desenvolver(m)) === 'imageMessage'));
+  assert.equal(TIPOS_MEDIA.ptvMessage, 'mp4');
+  assert.equal(extraerTexto({ ptvMessage: { caption: 'circular' } }), 'circular');
+  const contacto = { displayName: 'Persona de prueba', vcard: 'BEGIN:VCARD\nFN:Persona de prueba\nTEL;waid=593990000001:+593 99 000 0001\nEND:VCARD' };
+  for (const m of [{ contactMessage: contacto }, { contactsArrayMessage: { contacts: [contacto] } }]) {
+    assert.match(extraerTexto(m), /Persona de prueba/);
+    assert.match(extraerTexto(m), /593990000001/);
+  }
+  for (const tipo of ['locationMessage', 'liveLocationMessage']) {
+    const texto = extraerTexto({ [tipo]: { name: 'Lugar de prueba', degreesLatitude: 0, degreesLongitude: -77.5 } });
+    assert.match(texto, /Lugar de prueba/);
+    assert.match(texto, /0, -77.5/);
+  }
 });
 
 test('extraerTexto saca el texto de cada tipo y devuelve cadena vacía si no hay', () => {

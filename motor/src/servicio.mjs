@@ -11,6 +11,7 @@ import {
   escribirJsonAtomico, leerConfig, RE_VERSION_WA, validarTrabajo, moverTrabajo, listarBandeja, anotarRegistro, VERSION,
 } from './datos.mjs';
 import { TIPOS_MEDIA, desenvolver, nombreMedia, guardarMedia, construirRegistro } from './mensajes.mjs';
+import { crearAsistente } from './asistente.mjs';
 import {
   cargarBaileys, leerManifiesto, instalarBaileys, activarPuntero, quitarPrueba, revertirPuntero, leerPuntero,
   URL_COMPAT, CLAVE_PUBLICA_COMPAT, PREFIJO_REGISTRO, RE_VERSION_BAILEYS, RE_OFERTA, ofertaDe,
@@ -205,6 +206,7 @@ export async function iniciarServicio({
   motorDir, importarBaileys = cargarBaileys,
   // Y cómo se persiste la confirmación de una prueba (así se provoca un disco que falla).
   quitarPrueba: quitarDeDisco = quitarPrueba,
+  crearMotorAsistente = crearAsistente,
 } = {}) {
   const T = { ...TIEMPOS_DEFECTO, ...tiempos };
   const r = prepararHome(home);
@@ -229,6 +231,7 @@ export async function iniciarServicio({
   let temporizadorBandeja = null;
   let temporizadorFin = null;
   let bandejaOcupada = false;
+  let asistente = null;
   let finVinculado = null;
   // Baileys en uso y su actualización asistida (006).
   let generacion = 0;        // intento de conexión vigente: lo que termine de un intento viejo se descarta
@@ -609,6 +612,9 @@ export async function iniciarServicio({
         rec.chatNombre = await nombreDeGrupo(s, rec.chat);
         if (bajar && TIPOS_MEDIA[rec.type]) await bajarMedia(s, msg, rec);
         fs.appendFileSync(r.mensajes, JSON.stringify(rec) + '\n', { mode: 0o600 });
+        // Primero se registra el mensaje. Una avería del asistente nunca lo pierde.
+        try { await asistente?.recibir(rec); }
+        catch (e) { anotarRegistro({ evento: 'error_asistente', error: codigoEstable(e) }, h); }
       } catch (e) {
         anotarRegistro({ evento: 'error_mensaje', id: msg.key?.id, error: String(e?.message || e) }, h);
       }
@@ -640,7 +646,12 @@ export async function iniciarServicio({
     const inner = desenvolver(msg.message);
     try {
       if (inner[rec.type]?.fileName) rec.mediaNombre = inner[rec.type].fileName;
-      const buf = await descargarMedia(msg, s);
+      // Baileys no reconoce todos estos envoltorios en la descarga. El circular
+      // usa el mismo contenido y transporte que un video normal.
+      const { ptvMessage, ...resto } = inner;
+      const mensaje = ptvMessage ? { ...resto, videoMessage: ptvMessage } : inner;
+      const normalizado = mensaje === msg.message ? msg : { ...msg, message: mensaje };
+      const buf = await descargarMedia(normalizado, s);
       rec.media = guardarMedia(r.media, nombreMedia(rec, inner, rec.type), buf);
     } catch (e) { rec.mediaError = String(e?.message || e); }
   }
@@ -792,6 +803,8 @@ export async function iniciarServicio({
     clearTimeout(temporizadorPrueba);
     clearInterval(temporizadorBandeja);
     clearTimeout(temporizadorFin);
+    try { await asistente?.detener(); }
+    catch (e) { try { falloInterno(e); } catch {} }
     process.removeListener('SIGTERM', alSenal);
     process.removeListener('SIGINT', alSenal);
     const s = sock;
@@ -895,12 +908,20 @@ export async function iniciarServicio({
     const enPrueba = leerPuntero(h)?.prueba;
     if (cargada.origen === 'actualizada' && enPrueba) prueba = { version: cargada.version, desde: Date.parse(enPrueba.desde) || Date.now() };
     poner({ baileys: { version: cargada.version, origen: cargada.origen } });
+    try {
+      asistente = crearMotorAsistente({ home: h });
+      await asistente.iniciar();
+    } catch (e) {
+      try { await asistente?.detener(); } catch {}
+      asistente = null;
+      anotarRegistro({ evento: 'error_asistente', error: codigoEstable(e) }, h);
+    }
     if (conApi) {
       try {
         const { iniciarApi } = await import('./api.mjs');
         await iniciarApi({
           home: h,
-          servicio: { vincularDeNuevo, pausar, reanudar, desvincular, buscarActualizacion, actualizarBaileys, revertirBaileys, estadoBaileys },
+          servicio: { vincularDeNuevo, pausar, reanudar, desvincular, buscarActualizacion, actualizarBaileys, revertirBaileys, estadoBaileys, asistente },
         });
       } catch (e) {
         const error = String(e?.message || e);
@@ -912,7 +933,7 @@ export async function iniciarServicio({
     process.on('SIGINT', alSenal);
     await reabrir();
     if (!hastaVincular) {
-      return { detener, vincularDeNuevo, pausar, reanudar, desvincular, buscarActualizacion, actualizarBaileys, revertirBaileys, estadoBaileys };
+      return { detener, vincularDeNuevo, pausar, reanudar, desvincular, buscarActualizacion, actualizarBaileys, revertirBaileys, estadoBaileys, asistente };
     }
     return await new Promise((resolver, rechazar) => { finVinculado = { resolver, rechazar }; });
   } catch (e) {

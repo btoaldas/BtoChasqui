@@ -98,6 +98,32 @@ const aprobado = (home, datos) => {
   const { id } = d.crearTrabajo(datos, { home });
   return d.moverTrabajo(id, 'pendientes', 'salida', home) && id;
 };
+
+test('007: álbum y circular llegan al asistente tras persistirse; fallo no interrumpe registro y detener cancela', async t => {
+  const home = tmp(), f = fabrica(); const recibidos = []; let cancelado = false;
+  const servicio = await iniciar(home, { crearSocket: f.crearSocket,
+    descargarMedia: async msg => { assert.ok(msg.message.imageMessage || msg.message.videoMessage); return Buffer.from('adjunto ficticio'); },
+    crearMotorAsistente: () => ({
+      iniciar() {}, recibir(m) {
+        assert.ok(lineas(d.rutas(home).mensajes).some(p => p._id === m._id));
+        recibidos.push(m); if (recibidos.length === 1) throw new Error('fallo_ficticio');
+      }, detener() { cancelado = true; },
+    }),
+  });
+  t.after(() => servicio.detener()); const sock = f.sockets[0]; abrir(sock);
+  sock.ev.emit('messages.upsert', { type: 'notify', messages: [
+    mensaje('ALBUM-1', { associatedChildMessage: { message: { imageMessage: { caption: '@Anita uno', mimetype: 'image/jpeg' } } } }),
+    mensaje('ALBUM-2', { associatedChildMessage: { message: { imageMessage: { caption: 'dos', mimetype: 'image/jpeg' } } } }),
+    mensaje('CIRCULAR', { ptvMessage: { mimetype: 'video/mp4' } }),
+  ] });
+  await esperar(() => lineas(d.rutas(home).mensajes).length === 3);
+  assert.equal(recibidos.length, 3);
+  assert.deepEqual(recibidos.map(m => m.type), ['imageMessage', 'imageMessage', 'ptvMessage']);
+  assert.equal(new Set(recibidos.map(m => m.media)).size, 3);
+  assert.ok(recibidos.every(m => fs.readFileSync(m.media, 'utf8') === 'adjunto ficticio'));
+  assert.match(recibidos[2].media, /\.mp4$/);
+  await servicio.detener(); assert.equal(cancelado, true);
+});
 const resultado = (home, id) => leerJson(path.join(d.rutas(home).bandeja.enviados, `${id}.resultado.json`));
 const eventos = (home, evento) => lineas(d.rutas(home).registro).filter(x => x.evento === evento);
 

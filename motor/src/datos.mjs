@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-export const VERSION = '0.5.0';
+export const VERSION = '0.6.0';
 const ES_WINDOWS = process.platform === 'win32';
 
 const MOTORES_VALIDOS = Object.freeze(['whisper', 'apple', 'comando']);
@@ -30,6 +30,12 @@ export const CONFIG_DEFECTO = Object.freeze({
   // Versión de WA Web: 'auto' (la vigente que dice WhatsApp) o una fija "a.b.c".
   whatsapp: Object.freeze({ versionWa: 'auto', actualizarBaileys: 'preguntar' }),
   actualizaciones: Object.freeze({ avisar: false }),
+  asistente: Object.freeze({
+    activo: false, nombre: 'asistente', ia: 'claude-code', modelo: '', quien: 'contactos',
+    lista: Object.freeze([]), grupos: false,
+    vista: 'app', siFalta: 'terminal', abrir: 'sin_teclear', avisar: true,
+    acuse: Object.freeze({ activo: false, texto: '' }), conversacionesHora: 12, turnosHora: 30,
+  }),
 });
 
 const CARPETAS_BANDEJA = ['pendientes', 'salida', 'enviados', 'rechazados'];
@@ -55,6 +61,7 @@ export function rutas(home = homeDefecto()) {
     mensajes: path.join(h, 'mensajes.jsonl'),
     media: path.join(h, 'media'),
     modelos: path.join(h, 'modelos'),
+    asistente: path.join(h, 'asistente'),
     agenda: path.join(h, 'agenda-wa.jsonl'),
     grupos: path.join(h, 'grupos.json'),
     contactos: path.join(h, 'contactos.tsv'),
@@ -83,12 +90,13 @@ function leerJson(ruta, porDefecto) {
 // Crea carpetas, permisos, tokens y config por defecto. Idempotente: nunca pisa lo existente.
 export function prepararHome(home = homeDefecto()) {
   const r = rutas(home);
-  for (const d of [r.home, r.media, r.modelos, r.respaldos, r.credenciales.dir, r.adjuntos, ...Object.values(r.bandeja)]) {
+  for (const d of [r.home, r.media, r.modelos, r.asistente, r.respaldos, r.credenciales.dir, r.adjuntos, ...Object.values(r.bandeja)]) {
     fs.mkdirSync(d, { recursive: true, mode: 0o700 });
   }
   if (!ES_WINDOWS) {
     fs.chmodSync(r.home, 0o700);
     fs.chmodSync(r.credenciales.dir, 0o700);
+    fs.chmodSync(r.asistente, 0o700);
   }
   for (const t of [r.credenciales.agente, r.credenciales.panel]) {
     try { fs.writeFileSync(t, crypto.randomBytes(32).toString('hex'), { flag: 'wx', mode: 0o600 }); }
@@ -127,6 +135,11 @@ export function leerConfig(home = homeDefecto()) {
     grupos: { ...CONFIG_DEFECTO.grupos, ...(leida.grupos || {}) },
     whatsapp: { ...CONFIG_DEFECTO.whatsapp, ...(leida.whatsapp || {}) },
     actualizaciones: { ...CONFIG_DEFECTO.actualizaciones, ...(leida.actualizaciones || {}) },
+    asistente: {
+      ...CONFIG_DEFECTO.asistente, ...(leida.asistente || {}),
+      lista: [...(Array.isArray(leida.asistente?.lista) ? leida.asistente.lista : CONFIG_DEFECTO.asistente.lista)],
+      acuse: { ...CONFIG_DEFECTO.asistente.acuse, ...(leida.asistente?.acuse || {}) },
+    },
   };
 }
 
@@ -159,6 +172,22 @@ function validarConfig(c) {
   }
   if (!['preguntar', 'nunca'].includes(w?.actualizarBaileys)) throw new Error('config_invalida: whatsapp.actualizarBaileys');
   if (typeof c.actualizaciones?.avisar !== 'boolean') throw new Error('config_invalida: actualizaciones');
+  const a = c.asistente;
+  const invalido = campo => { throw new Error(`config_invalida: asistente.${campo}`); };
+  if (typeof a?.activo !== 'boolean') invalido('activo');
+  if (typeof a.nombre !== 'string' || !/^[\p{L}\p{N}]{3,20}$/u.test(a.nombre.normalize('NFC'))) invalido('nombre');
+  if (a.ia !== 'claude-code') invalido('ia');
+  if (typeof a.modelo !== 'string' || !/^(?!-)[A-Za-z0-9._:/-]{0,80}$/.test(a.modelo)) invalido('modelo');
+  if (!['todos', 'contactos', 'lista'].includes(a.quien)) invalido('quien');
+  if (!Array.isArray(a.lista) || a.lista.length > 200 || a.lista.some(n => typeof n !== 'string' || !/^[1-9]\d{5,14}$/.test(n))) invalido('lista');
+  if (typeof a.grupos !== 'boolean') invalido('grupos');
+  if (!['app', 'terminal', 'panel'].includes(a.vista)) invalido('vista');
+  if (!['terminal', 'panel'].includes(a.siFalta)) invalido('siFalta');
+  if (!['siempre', 'sin_teclear', 'nunca'].includes(a.abrir)) invalido('abrir');
+  if (typeof a.avisar !== 'boolean') invalido('avisar');
+  if (typeof a.acuse?.activo !== 'boolean' || typeof a.acuse?.texto !== 'string' || a.acuse.texto.length > 500
+      || (a.acuse.activo && !a.acuse.texto.trim())) invalido('acuse');
+  for (const campo of ['conversacionesHora', 'turnosHora']) if (!entero(a[campo], 1, 200)) invalido(campo);
 }
 
 export function guardarConfig(cambios, home = homeDefecto()) {
@@ -206,6 +235,20 @@ export function guardarConfig(cambios, home = homeDefecto()) {
     const desconocidasNov = Object.keys(cambios.actualizaciones).filter(k => !Object.hasOwn(CONFIG_DEFECTO.actualizaciones, k));
     if (desconocidasNov.length) throw new Error(`config_invalida: actualizaciones.${desconocidasNov.join(', ')}`);
     nueva.actualizaciones = { ...actual.actualizaciones, ...cambios.actualizaciones };
+  }
+  if (cambios?.asistente !== undefined) {
+    const a = cambios.asistente;
+    const objeto = v => v && typeof v === 'object' && !Array.isArray(v);
+    if (!objeto(a) || Object.keys(a).some(k => !Object.hasOwn(CONFIG_DEFECTO.asistente, k))) {
+      throw new Error('config_invalida: asistente');
+    }
+    nueva.asistente = { ...actual.asistente, ...a };
+    if (a.acuse !== undefined) {
+      if (!objeto(a.acuse) || Object.keys(a.acuse).some(k => !Object.hasOwn(CONFIG_DEFECTO.asistente.acuse, k))) {
+        throw new Error('config_invalida: asistente.acuse');
+      }
+      nueva.asistente.acuse = { ...actual.asistente.acuse, ...a.acuse };
+    }
   }
   validarConfig(nueva);
   escribirJsonAtomico(rutas(home).config, nueva);
@@ -406,7 +449,8 @@ function comprobarCupo(r, config) {
   }
 }
 
-function destinoDe(config, trabajo, humano) {
+function destinoDe(config, trabajo, humano, forzarPendiente = false) {
+  if (forzarPendiente) return 'pendientes';
   if (humano) return config.chat.envioDirecto ? 'salida' : 'pendientes';
   // La aprobación automática cubre solo texto a chats individuales: un adjunto,
   // una nota de voz o un grupo siempre esperan a una persona.
@@ -438,7 +482,7 @@ function sanearExtension(nombre, defecto = '.bin') {
   return /^\.[a-z0-9]{1,9}$/.test(raw) ? raw : defecto;
 }
 
-export function crearTrabajo(datos, { origen = 'api', home = homeDefecto(), humano = false } = {}) {
+export function crearTrabajo(datos, { origen = 'api', home = homeDefecto(), humano = false, forzarPendiente = false } = {}) {
   const r = prepararHome(home);
   const trabajo = { id: nuevoId(), creado: new Date().toISOString(), origen, ...validarTrabajo(datos, home) };
   const config = leerConfig(home);
@@ -453,7 +497,7 @@ export function crearTrabajo(datos, { origen = 'api', home = homeDefecto(), huma
     trabajo.fileName = path.basename(trabajo[campo]);
     trabajo[campo] = copia;
   }
-  return escribirTrabajo(r, destinoDe(config, trabajo, humano), trabajo);
+  return escribirTrabajo(r, destinoDe(config, trabajo, humano, forzarPendiente), trabajo);
 }
 
 // Crea un trabajo sin leer nada del disco del usuario: los bytes subidos se escriben
@@ -535,7 +579,7 @@ export function normalizarTexto(s) {
 }
 
 // Recorre mensajes.jsonl desde el final en bloques: no carga archivos de decenas de MB.
-function* lineasDesdeElFinal(ruta, bloque = 65536) {
+export function* lineasDesdeElFinal(ruta, bloque = 65536) {
   let fd;
   try { fd = fs.openSync(ruta, 'r'); } catch { return; }
   try {

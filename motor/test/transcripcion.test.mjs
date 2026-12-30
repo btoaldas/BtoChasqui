@@ -224,7 +224,7 @@ test('RF-09 caché: guarda media/<archivo>.transcripcion.json (0600), evita repe
     const dirNativos = fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-cache-'));
     const contador = path.join(dirNativos, 'veces.txt');
     const audio = path.join(d.rutas(home).media, 'nota.ogg');
-    fs.writeFileSync(audio, 'ogg');
+    fs.writeFileSync(audio, 'OggS-falso');
 
     escribirScript(dirNativos, 'btochasqui-voz', `#!/bin/sh
 echo x >> "${contador}"
@@ -278,7 +278,7 @@ echo "hola cache"
 test('compatibilidad config vieja con comando y --motor fuerza un solo motor sin respaldo', async () => {
   const home = tmpHome();
   const audio = path.join(d.rutas(home).media, 'viejo.ogg');
-  fs.writeFileSync(audio, 'ogg');
+  fs.writeFileSync(audio, 'OggS-falso');
   // Config vieja sin campo `orden`, solo `comando`.
   fs.writeFileSync(d.rutas(home).config, JSON.stringify({
     puerto: 7979,
@@ -312,7 +312,7 @@ test('CLI: modelos listar y transcribir --motor --json', async () => {
   assert.ok(lista.every(m => m.descargado === false));
 
   const audio = path.join(d.rutas(home).media, 'cli.ogg');
-  fs.writeFileSync(audio, 'ogg');
+  fs.writeFileSync(audio, 'OggS-falso');
   d.guardarConfig({
     transcripcion: {
       activa: true,
@@ -333,7 +333,7 @@ test('whisper: en macOS cae a ffmpeg si btochasqui-voz --wav falla y selecciona 
     const home = tmpHome();
     const dirNativos = fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-wav-fb-'));
     const audio = path.join(d.rutas(home).media, 'nota.ogg');
-    fs.writeFileSync(audio, 'ogg');
+    fs.writeFileSync(audio, 'OggS-falso');
     fs.writeFileSync(path.join(d.rutas(home).modelos, 'small.bin'), 'modelo-small');
 
     const marcoFfmpeg = path.join(dirNativos, 'uso-ffmpeg');
@@ -341,7 +341,7 @@ test('whisper: en macOS cae a ffmpeg si btochasqui-voz --wav falla y selecciona 
     escribirScript(dirNativos, 'btochasqui-voz', '#!/bin/sh\necho "wav_fallido: simulado" >&2\nexit 1\n');
     const ffmpeg = escribirScript(dirNativos, 'ffmpeg', `#!/bin/sh
 echo si > "${marcoFfmpeg}"
-cp "$6" "\${11}"
+cp "\${10}" "\${15}"
 `);
     escribirScript(dirNativos, 'whisper-cli', `#!/bin/sh
 echo "$2" > "${regModelo}"
@@ -360,7 +360,7 @@ echo "transcrito con small"
 test('MCP: transcribir_audio devuelve texto y motor usado', async () => {
   const home = tmpHome();
   const audio = path.join(d.rutas(home).media, 'voz.ogg');
-  fs.writeFileSync(audio, 'ogg');
+  fs.writeFileSync(audio, 'OggS-falso');
   d.guardarConfig({
     transcripcion: {
       activa: true,
@@ -397,7 +397,7 @@ test('apple disponible solo en macOS 26+ (Darwin >= 25); si no, requiere_macos_2
     const home = tmpHome();
     const dirNativos = fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-mac26-'));
     const audio = path.join(d.rutas(home).media, 'nota.ogg');
-    fs.writeFileSync(audio, 'ogg');
+    fs.writeFileSync(audio, 'OggS-falso');
     escribirScript(dirNativos, 'btochasqui-voz', '#!/bin/sh\necho "ok apple"\n');
     d.guardarConfig({ transcripcion: { activa: true, orden: ['apple'] } }, home);
 
@@ -430,7 +430,7 @@ test('con motor explícito no lee ni escribe la caché compartida',
     const home = tmpHome();
     const dirNativos = fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-cache-exp-'));
     const audio = path.join(d.rutas(home).media, 'nota.ogg');
-    fs.writeFileSync(audio, 'ogg');
+    fs.writeFileSync(audio, 'OggS-falso');
     const cuentaApple = path.join(dirNativos, 'apple.count');
     escribirScript(dirNativos, 'btochasqui-voz', `#!/bin/sh
 echo x >> "${cuentaApple}"
@@ -476,7 +476,7 @@ test('ffmpeg usa -nostats -loglevel error, maxBuffer 16 MiB y reporta salida exc
     const home = tmpHome();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-ffmpeg7-'));
     const audio = path.join(d.rutas(home).media, 'nota.ogg');
-    fs.writeFileSync(audio, 'ogg');
+    fs.writeFileSync(audio, 'OggS-falso');
     const argsFile = path.join(dir, 'ffmpeg.args');
 
     // 1. ffmpeg que escribe 1.5 MiB en stderr (> 1 MiB default de Node, < 16 MiB).
@@ -586,7 +586,7 @@ esperar();
 test('GET /api/mensajes no incluye transcripcion cuando la transcripción está apagada', async t => {
   const home = tmpHome();
   const audio = path.join(d.rutas(home).media, 'nota.ogg');
-  fs.writeFileSync(audio, 'ogg');
+  fs.writeFileSync(audio, 'OggS-falso');
   fs.writeFileSync(`${fs.realpathSync(audio)}.transcripcion.json`, JSON.stringify({
     texto: 'guardada antes',
     motor: 'whisper',
@@ -739,7 +739,7 @@ test('CLI: una ruta absoluta se transcribe aunque media/ aún no exista (instala
     comando: `"${process.execPath}" -e "process.stdout.write('ok')" -- {archivo}` } }, home);
   fs.rmSync(d.rutas(home).media, { recursive: true, force: true });
   const audio = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-audio-')), 'nota.ogg');
-  fs.writeFileSync(audio, 'ogg');
+  fs.writeFileSync(audio, 'OggS-falso');
   const dirVacio = fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-vacio-'));
   const res = await transcribir(audio, home, { permitirAbsoluta: true, dirNativos: dirVacio, plataforma: 'linux' });
   assert.equal(res.texto, 'ok');

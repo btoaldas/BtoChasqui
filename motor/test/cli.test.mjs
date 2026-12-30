@@ -15,6 +15,69 @@ function homeTemporal() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-cli-'));
 }
 
+test('007: asistente apagado sin servicio; nombre e IA se validan; activar exige TTY', async () => {
+  const h = homeTemporal();
+  assert.match((await btochasqui(['asistente'], h)).stdout, /apagado/i);
+  assert.equal(JSON.parse((await btochasqui(['asistente', 'estado', '--json'], h)).stdout).activo, false);
+  await btochasqui(['asistente', 'nombre', 'Anita'], h);
+  assert.equal(JSON.parse((await btochasqui(['asistente', '--json'], h)).stdout).nombre, 'Anita');
+  await assert.rejects(btochasqui(['asistente', 'activar'], h), e => e.code === 2 && /requiere_terminal/.test(e.stderr));
+  await assert.rejects(btochasqui(['asistente', 'ia', 'inexistente'], h), e => /config_invalida/.test(e.stderr));
+  await btochasqui(['asistente', 'apagar'], h);
+  assert.equal(JSON.parse((await btochasqui(['asistente', '--json'], h)).stdout).activo, false);
+  await btochasqui(['asistente', 'vista', 'panel'], h);
+  const config = JSON.parse(fs.readFileSync(path.join(h, 'config.json')));
+  assert.equal(config.asistente.vista, 'panel');
+  await assert.rejects(btochasqui(['asistente', 'vista', 'hostil'], h), /config_invalida/);
+});
+
+test('RF-10: CLI cerrar y reabrir sin servicio conserva la conversación y muestra omitidos', async () => {
+  const { crearAsistente } = await import('../src/asistente.mjs');
+  const d = await import('../src/datos.mjs');
+  const home = homeTemporal(); d.prepararHome(home);
+  d.guardarConfig({ asistente: { activo: true, quien: 'todos', vista: 'panel', abrir: 'nunca', avisar: false } }, home);
+  const a = crearAsistente({ home, conectores: { 'claude-code': { detectar: () => ({ disponible: true }) } } });
+  await a.iniciar();
+  a.recibir({ _id: 'mensaje-ficticio', ts: new Date().toISOString(), chat: '593990000001@s.whatsapp.net', text: '@asistente hola' });
+  const id = a.estado().conversaciones[0].id; await a.detener();
+  const cierre = JSON.parse((await btochasqui(['asistente', 'cerrar', id, '--json'], home)).stdout);
+  assert.deepEqual(cierre, { estado: 'cerrada', omitidos: 1 });
+  assert.deepEqual(JSON.parse((await btochasqui(['asistente', 'reabrir', id, '--json'], home)).stdout), { estado: 'lista' });
+  await assert.rejects(btochasqui(['asistente', 'cerrar', '../escape'], home), /id_invalido/);
+});
+
+test('CA-11: activar pregunta la vista y ofrece descarga sin instalar ni abrir ventanas reales', async () => {
+  const { main } = await import('../src/cli.mjs');
+  const preguntas = [], enlaces = [], terminales = []; let texto = '';
+  const opciones = { home: homeTemporal(), stdin: { isTTY: true }, stdout: { isTTY: true, write: s => { texto += s; } },
+    stderr: { write: s => { texto += s; } }, preguntar: async s => {
+      preguntas.push(s); return s.includes('activar') ? 'si' : s.includes('Dónde') ? 'app' : 'descargar';
+    }, vistas: { detectar: () => ({ nombre: 'IA ficticia', disponible: true,
+      app: { nombre: 'App ficticia', instalada: false, descarga: 'https://claude.com/download' } }),
+      descargar: async (ia, app) => { enlaces.push({ ia, app }); },
+      confianza: async o => { terminales.push(o); return { vista: 'terminal' }; } } };
+  assert.equal(await main(['asistente', 'activar'], opciones), 0);
+  assert.ok(preguntas.some(s => s.includes('Dónde')));
+  assert.match(texto, /App ficticia/); assert.match(texto, /https:\/\/claude\.com\/download/);
+  assert.deepEqual(enlaces, [{ ia: 'claude-code', app: true }]);
+  assert.deepEqual(terminales, [{ ia: 'claude-code', carpeta: path.join(opciones.home, 'asistente') }]);
+  assert.match(texto, /confianza/i); assert.match(texto, /una sola vez/);
+});
+
+test('ronda 3 A: activar abre la terminal de confianza y cancelar no abre ninguna', async () => {
+  const { main } = await import('../src/cli.mjs');
+  for (const aceptar of [false, true]) {
+    const llamadas = [], home = homeTemporal(); let texto = '';
+    const opciones = { home, stdin: { isTTY: true }, stdout: { isTTY: true, write: s => { texto += s; } },
+      stderr: { write: s => { texto += s; } }, preguntar: async s => s.includes('activar') ? aceptar ? 'si' : 'no' : 'panel',
+      vistas: { detectar: () => ({ disponible: true, app: { instalada: true } }),
+        confianza: async o => { llamadas.push(o); return { vista: 'terminal' }; } } };
+    assert.equal(await main(['asistente', 'activar'], opciones), 0);
+    assert.equal(llamadas.length, aceptar ? 1 : 0);
+    if (aceptar) assert.equal(llamadas[0].carpeta, path.join(home, 'asistente'));
+  }
+});
+
 async function btochasqui(args, home) {
   return ejecutar(process.execPath, [bin, ...args], {
     cwd: motor,

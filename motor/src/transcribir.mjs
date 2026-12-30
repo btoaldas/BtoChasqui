@@ -184,11 +184,34 @@ function escribirCacheRuta(real, { texto, motor }) {
   escribirJsonAtomico(`${real}.transcripcion.json`, { texto, motor, ts: new Date().toISOString() }, 0o600);
 }
 
+function cabecera(archivo) {
+  const fd = fs.openSync(archivo, 'r'), firma = Buffer.alloc(12);
+  try { fs.readSync(fd, firma, 0, firma.length, 0); } finally { fs.closeSync(fd); }
+  return firma;
+}
+export function formatoVideo(archivo) {
+  const firma = cabecera(archivo);
+  if (firma.toString('latin1', 4, 8) === 'ftyp') return 'mov';
+  if (firma.readUInt32BE(0) === 0x1a45dfa3) return 'matroska';
+  return null;
+}
+function formatoAudio(archivo) {
+  const firma = cabecera(archivo), inicio = firma.toString('latin1');
+  if (inicio.startsWith('OggS')) return 'ogg';
+  if (inicio.startsWith('RIFF') && inicio.slice(8, 12) === 'WAVE') return 'wav';
+  if (inicio.startsWith('fLaC')) return 'flac';
+  if (inicio.startsWith('#!AMR')) return 'amr';
+  if (firma[0] === 0xff && (firma[1] & 0xf6) === 0xf0) return 'aac';
+  if (inicio.startsWith('ID3') || firma[0] === 0xff && (firma[1] & 0xe0) === 0xe0) return 'mp3';
+  return null;
+}
 async function convertirConFfmpeg(real, wav, ctx) {
+  const formato = formatoVideo(real) || formatoAudio(real);
+  if (!formato) throw new Error('formato_media_no_reconocido');
   const ffmpeg = binarioFfmpeg(ctx);
   if (!ffmpeg) throw new Error('ffmpeg_no_disponible');
   try {
-    await ejecutar(ffmpeg, ['-nostats', '-loglevel', 'error', '-y', '-i', real, '-ar', '16000', '-ac', '1', wav], {
+    await ejecutar(ffmpeg, ['-nostats', '-loglevel', 'error', '-y', '-f', formato, '-protocol_whitelist', 'file', '-i', real, '-ar', '16000', '-ac', '1', wav], {
       timeout: ctx.tiempoMaximoMs, killSignal: 'SIGKILL', maxBuffer: ctx.maxBuffer,
       windowsHide: true, shell: false,
     });

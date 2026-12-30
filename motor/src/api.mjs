@@ -13,6 +13,7 @@ import {
 import { compararVersion, RE_OFERTA } from './baileys.mjs';
 import { resolverLid } from './mensajes.mjs';
 import { transcribir, estadoMotores, leerCacheTranscripcion } from './transcribir.mjs';
+import { estadoAsistente, detalleAsistente, borradorAsistente, actualizarEstadoAsistente, cambiarSeguimiento, crearAsistente, abrirConfianzaAsistente } from './asistente.mjs';
 import {
   buscarModelo, listarModelos, iniciarDescarga,
   pausar as pausarModelo, quitar as quitarModelo,
@@ -69,6 +70,7 @@ const ESTADO_POR_CODIGO = {
   // Baileys (006): el ajuste manda, y una a la vez; el manifiesto roto no es lo mismo que no haberlo podido leer.
   actualizacion_desactivada: 403, actualizacion_en_curso: 409, actualizacion_requiere_conexion: 409, no_hay_anterior: 409,
   servicio_detenido: 503,
+  conversacion_mas_nueva: 409,
   manifiesto_invalido: 502, manifiesto_no_disponible: 503, novedades_no_disponibles: 502,
   no_existe: 404, archivo_no_existe: 404, contacto_no_encontrado: 404, contacto_no_existe: 404,
   adjunto_demasiado_grande: 413,
@@ -648,8 +650,15 @@ const mover = (c, destino) => {
   return { ok: true, id: c.params[0] };
 };
 
-async function guardar({ cuerpo, home }) {
-  try { return guardarConfig(cuerpo, home); }
+async function guardar({ cuerpo, home, servicio }) {
+  try {
+    const config = guardarConfig(cuerpo, home);
+    if (cuerpo.asistente !== undefined) {
+      if (servicio?.asistente) servicio.asistente.actualizar();
+      else actualizarEstadoAsistente(home);
+    }
+    return config;
+  }
   catch (e) { throw new Fallo(400, e.message); }
 }
 
@@ -683,6 +692,22 @@ const RUTAS = [
   { metodo: 'POST', patron: '/api/sesion/codigo', panel: true, manejador: c => emitirCodigo(c.home) },
   { metodo: 'GET', patron: '/api/config', panel: true, manejador: c => leerConfig(c.home) },
   { metodo: 'PUT', patron: '/api/config', panel: true, manejador: guardar },
+  { metodo: 'GET', patron: '/api/asistente', panel: true,
+    manejador: c => c.servicio?.asistente ? c.servicio.asistente.estado() : estadoAsistente(c.home) },
+  { metodo: 'POST', patron: '/api/asistente/confianza', panel: true,
+    manejador: c => c.servicio?.asistente ? c.servicio.asistente.abrirConfianza() : abrirConfianzaAsistente(c.home) },
+  { metodo: 'GET', patron: /^\/api\/asistente\/([^/]+)$/, panel: true,
+    manejador: c => c.servicio?.asistente ? c.servicio.asistente.detalle(c.params[0]) : detalleAsistente(c.params[0], c.home) },
+  { metodo: 'POST', patron: /^\/api\/asistente\/([^/]+)\/detener$/, panel: true,
+    manejador: c => delServicio(c.servicio?.asistente, 'detenerConversacion')(c.params[0]) },
+  { metodo: 'POST', patron: /^\/api\/asistente\/([^/]+)\/abrir$/, panel: true,
+    manejador: c => (c.servicio?.asistente || crearAsistente({ home: c.home })).abrirConversacion(c.params[0], c.cuerpo.vista) },
+  { metodo: 'POST', patron: /^\/api\/asistente\/([^/]+)\/cerrar$/, panel: true,
+    manejador: c => c.servicio?.asistente ? c.servicio.asistente.cerrarConversacion(c.params[0]) : cambiarSeguimiento('cerrar', c.params[0], c.home) },
+  { metodo: 'POST', patron: /^\/api\/asistente\/([^/]+)\/reabrir$/, panel: true,
+    manejador: c => c.servicio?.asistente ? c.servicio.asistente.reabrirConversacion(c.params[0]) : cambiarSeguimiento('reabrir', c.params[0], c.home) },
+  { metodo: 'POST', patron: /^\/api\/asistente\/([^/]+)\/borrador$/, panel: true,
+    manejador: c => borradorAsistente(c.params[0], c.cuerpo.texto, c.home) },
   { metodo: 'POST', patron: '/api/transcribir', manejador: transcribirApi },
   { metodo: 'GET', patron: '/api/transcripcion/estado', panel: true, manejador: transcripcionEstado },
   { metodo: 'POST', patron: /^\/api\/transcripcion\/modelos\/([^/]+)\/descargar$/, panel: true, manejador: modeloDescargar },

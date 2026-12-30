@@ -102,6 +102,24 @@
     errorBaileys: '',
     progresoBaileysLocal: null,
     soportaNovedades: null,
+    asistenteEstado: null,
+    asistenteCargando: false,
+    asistenteError: '',
+    asistenteConvId: '',
+    asistenteDetalle: null,
+    asistenteDetalleCargando: false,
+    asistenteSeqDetalle: 0,
+    asistenteFirmaDisponibles: '',
+    asistenteFirmaAlertas: '',
+    asistenteConfigCargada: false,
+    asistenteConfigEditada: false,
+    asistenteIaSeleccionada: 'claude-code',
+    asistenteActivoConfirmado: false,
+    asistenteAcuseConfirmadoTexto: null,
+    asistentePendienteGuardarTrasAcuse: false,
+    asistenteConvPorCerrar: null,
+    borradoresAsistente: new Map(),
+    borradoresEnviadosAsistente: new Set(),
   };
 
   /* ------------------------------------------------------------------ *
@@ -639,7 +657,15 @@
    * Navegación entre vistas
    * ------------------------------------------------------------------ */
 
-  const VISTAS = ['estado', 'resumen', 'chats', 'bandeja', 'contactos', 'ajustes', 'ia'];
+  const VISTAS = ['estado', 'resumen', 'chats', 'bandeja', 'asistente', 'contactos', 'ajustes', 'ia'];
+
+  function hayDialogoAsistenteAbierto() {
+    for (const id of ['dialogo-activar-asistente', 'dialogo-acuse-asistente', 'dialogo-cerrar-asistente']) {
+      const dlg = $(id);
+      if (dlg && dlg.open) return true;
+    }
+    return false;
+  }
 
   function cambiarVista(nombre) {
     if (!VISTAS.includes(nombre)) return;
@@ -708,6 +734,22 @@
           if (!dlg || !dlg.open) cargarBandeja();
         }
       }, 10000);
+    } else if (nombre === 'asistente') {
+      if (!estadoApp.asistenteConfigCargada || !estadoApp.asistenteConfigEditada) {
+        cargarConfigAsistente();
+      }
+      cargarAsistente(true);
+      if (estadoApp.asistenteConvId) {
+        cargarDetalleAsistente(estadoApp.asistenteConvId, false);
+      }
+      estadoApp.timerVista = window.setInterval(() => {
+        if (estadoApp.vista === 'asistente' && !document.hidden && !hayDialogoAsistenteAbierto()) {
+          cargarAsistente(false);
+          if (estadoApp.asistenteConvId) {
+            cargarDetalleAsistente(estadoApp.asistenteConvId, false);
+          }
+        }
+      }, 3000);
     } else if (nombre === 'contactos') {
       cargarResumenContactos();
       cargarContactos($('input-buscar-contactos').value.trim());
@@ -4340,6 +4382,9 @@
     renderizarModelosTranscripcion();
 
     $('cfg-puerto-info').textContent = cfg.puerto ? `Puerto local: 127.0.0.1:${cfg.puerto}` : '';
+    if (!estadoApp.asistenteConfigEditada) {
+      rellenarConfigAsistente(cfg);
+    }
   }
 
   async function cargarConfig() {
@@ -4436,6 +4481,1291 @@
       // Fallback debajo
     }
     mostrarToast('Selecciona y copia el comando: ' + texto);
+  }
+
+  /* ------------------------------------------------------------------ *
+   * 8. Asistente por mención
+   * ------------------------------------------------------------------ */
+
+  const RE_NOMBRE_ASISTENTE = /^[\p{L}\p{N}]{3,20}$/u;
+  const RE_MODELO_ASISTENTE = /^(?!-)[A-Za-z0-9._:/-]{0,80}$/;
+  const RE_NUMERO_LISTA_ASISTENTE = /^[1-9]\d{5,14}$/;
+
+  const ETIQUETAS_ESTADO_ASISTENTE = {
+    en_cola: { texto: 'En cola', clase: 'etiqueta etiqueta-alerta' },
+    analizando: { texto: 'Analizando…', clase: 'etiqueta etiqueta-info' },
+    lista: { texto: 'Lista', clase: 'etiqueta etiqueta-sano' },
+    detenida: { texto: 'Detenida', clase: 'etiqueta' },
+    error: { texto: 'Con error', clase: 'etiqueta etiqueta-error' },
+    cerrada: { texto: 'Cerrada', clase: 'etiqueta' },
+  };
+
+  const NOMBRES_IA_CONOCIDOS = {
+    'claude-code': 'Claude Code',
+    codex: 'Codex',
+    hermes: 'Hermes',
+    deepseek: 'DeepSeek por OpenCode',
+    antigravity: 'Antigravity',
+  };
+
+  function estadoLegibleAsistente(estado) {
+    return ETIQUETAS_ESTADO_ASISTENTE[estado] || {
+      texto: visibleTexto(estado || 'Desconocido'),
+      clase: 'etiqueta',
+    };
+  }
+
+  function nombreIaLegible(id) {
+    const disponibles = estadoApp.asistenteEstado && Array.isArray(estadoApp.asistenteEstado.disponibles)
+      ? estadoApp.asistenteEstado.disponibles
+      : [];
+    const hallada = disponibles.find((d) => d && d.id === id);
+    if (hallada && hallada.nombre) return visibleTexto(hallada.nombre);
+    if (NOMBRES_IA_CONOCIDOS[id]) return NOMBRES_IA_CONOCIDOS[id];
+    return visibleTexto(id || 'IA');
+  }
+
+  function errorAsistenteLegible(raw) {
+    const codigo = codigoErrorApi(raw) || visibleTexto(String(raw || ''));
+    const mapa = {
+      ia_no_disponible: 'La herramienta de IA elegida no está disponible en este equipo.',
+      ia_sin_sesion: 'La IA no tiene la sesión iniciada. Ábrela, entra con tu cuenta y vuelve a intentarlo.',
+      carpeta_sin_confianza: 'Abre Claude desde el botón de confianza o con "btochasqui asistente activar". En la terminal de asistente/, acepta la confianza una sola vez; sus conversaciones la heredan.',
+      solo_lectura_no_garantizado: 'No se pudo verificar el modo de solo lectura de la IA; el turno se canceló por seguridad.',
+      guardia_no_disponible: 'No se pudo comprobar la guardia de la sesión visible. El análisis continúa en el panel.',
+      turno_plazo_agotado: 'El análisis superó el tiempo máximo de espera (10 minutos).',
+      turno_salida_demasiada: 'La respuesta de la IA superó el tamaño máximo permitido.',
+      turno_fallido: 'La IA terminó con un error durante el análisis.',
+      turno_interrumpido_dos_intentos: 'El análisis no pudo completarse tras dos intentos.',
+      turno_cancelado: 'El análisis fue detenido.',
+      stream_json_invalido: 'La salida devuelta por la IA no tuvo un formato válido.',
+      sesion_visible_fallida: 'No se pudo iniciar o comunicar la sesión visible de la IA.',
+      sesion_visible_no_disponible: 'La sesión visible de la IA no estuvo disponible a tiempo.',
+      sesion_visible_no_reanudable: 'No se pudo reanudar la sesión visible anterior.',
+      conversacion_mas_nueva: 'No se puede retomar esta conversación porque el chat ya tiene otra más reciente.',
+      servicio_no_disponible: 'El servicio local de BtoChasqui no está activo en este momento.',
+      servicio_detenido: 'El servicio local de BtoChasqui está detenido.',
+      destino_no_resuelto: 'No se pudo resolver el número de destino de este chat para preparar el borrador.',
+      app_no_instalada: 'La aplicación de escritorio elegida no está instalada en este equipo.',
+      terminal_no_disponible: 'No se encontró una aplicación de terminal compatible para abrir la sesión.',
+      vista_no_disponible: 'No se pudo abrir la vista solicitada en este sistema.',
+      no_existe: 'La conversación solicitada ya no existe.',
+    };
+    if (mapa[codigo]) return mapa[codigo];
+    const texto = visibleTexto(typeof raw === 'string' ? raw : (raw && raw.message) || codigo);
+    if (texto.startsWith('config_invalida:')) {
+      const campo = texto.replace(/^config_invalida:\s*/, '');
+      return 'Revisa el valor del campo ' + campo + '.';
+    }
+    return texto || 'Ocurrió un error inesperado en el asistente.';
+  }
+
+  function actualizarPreviaNombreAsistente() {
+    const crudo = ($('ast-cfg-nombre').value || '').trim();
+    const muestra = '@' + (crudo || 'asistente');
+    $('ast-nombre-previa').textContent = muestra;
+    $('ast-nombre-ayuda').textContent = muestra;
+  }
+
+  function obtenerQuienSeleccionadoAsistente() {
+    const sel = document.querySelector('input[name="ast-quien"]:checked');
+    return sel && ['todos', 'contactos', 'lista'].includes(sel.value) ? sel.value : 'contactos';
+  }
+
+  function actualizarVisibilidadListaAsistente() {
+    $('ast-bloque-lista').hidden = obtenerQuienSeleccionadoAsistente() !== 'lista';
+  }
+
+  function actualizarPreviaAcuseAsistente() {
+    const texto = $('ast-cfg-acuse-texto').value || '';
+    $('ast-acuse-contador').textContent = `${texto.length} / 500`;
+    const activo = $('ast-cfg-acuse-activo').checked;
+    const alerta = $('ast-acuse-alerta');
+    alerta.hidden = !activo;
+    if (activo) {
+      $('ast-acuse-previa').textContent = texto.trim()
+        ? visibleTexto(texto, true)
+        : '(Escribe arriba el texto fijo del acuse; es obligatorio para activarlo)';
+    }
+  }
+
+  function formatearListaNumerosAsistente(lista) {
+    if (!Array.isArray(lista)) return '';
+    return lista
+      .filter((n) => typeof n === 'string' && n.trim())
+      .map((n) => '+' + n.trim().replace(/^\+/, ''))
+      .join('\n');
+  }
+
+  function parsearListaNumerosAsistente(texto) {
+    const bruto = String(texto || '').trim();
+    if (!bruto) return { ok: true, numeros: [] };
+    const partes = bruto.split(/[\n,;]+/).map((p) => p.trim()).filter(Boolean);
+    const vistos = new Set();
+    const numeros = [];
+    for (const item of partes) {
+      const limpio = item.replace(/^\+/, '').replace(/[\s()-]/g, '');
+      if (!RE_NUMERO_LISTA_ASISTENTE.test(limpio)) {
+        return {
+          ok: false,
+          error: `Número no válido en la lista (${visibleTexto(item)}). Usa código de país y de 6 a 15 dígitos sin empezar por 0, por ejemplo +593991234567.`,
+        };
+      }
+      if (!vistos.has(limpio)) {
+        vistos.add(limpio);
+        numeros.push(limpio);
+      }
+    }
+    if (numeros.length > 200) {
+      return { ok: false, error: 'La lista admite como máximo 200 números.' };
+    }
+    return { ok: true, numeros };
+  }
+
+  function rellenarConfigAsistente(cfg) {
+    if (!cfg || typeof cfg !== 'object') return;
+    const a = cfg.asistente && typeof cfg.asistente === 'object' ? cfg.asistente : {};
+
+    $('ast-cfg-activo').checked = Boolean(a.activo);
+    estadoApp.asistenteActivoConfirmado = Boolean(a.activo);
+
+    $('ast-cfg-nombre').value = typeof a.nombre === 'string' && a.nombre ? a.nombre : 'asistente';
+    actualizarPreviaNombreAsistente();
+
+    estadoApp.asistenteIaSeleccionada = typeof a.ia === 'string' && a.ia ? a.ia : 'claude-code';
+    $('ast-cfg-modelo').value = typeof a.modelo === 'string' ? a.modelo : '';
+
+    const quien = ['todos', 'contactos', 'lista'].includes(a.quien) ? a.quien : 'contactos';
+    const radioQuien = document.querySelector(`input[name="ast-quien"][value="${quien}"]`);
+    if (radioQuien) radioQuien.checked = true;
+    actualizarVisibilidadListaAsistente();
+
+    $('ast-cfg-lista').value = formatearListaNumerosAsistente(a.lista);
+    $('ast-cfg-grupos').checked = Boolean(a.grupos);
+
+    $('ast-cfg-vista').value = ['app', 'terminal', 'panel'].includes(a.vista) ? a.vista : 'app';
+    $('ast-cfg-sifalta').value = ['terminal', 'panel'].includes(a.siFalta) ? a.siFalta : 'terminal';
+    $('ast-cfg-abrir').value = ['siempre', 'sin_teclear', 'nunca'].includes(a.abrir) ? a.abrir : 'sin_teclear';
+    $('ast-cfg-avisar').checked = a.avisar !== false;
+
+    const acuse = a.acuse && typeof a.acuse === 'object' ? a.acuse : {};
+    $('ast-cfg-acuse-activo').checked = Boolean(acuse.activo);
+    $('ast-cfg-acuse-texto').value = typeof acuse.texto === 'string' ? acuse.texto : '';
+    estadoApp.asistenteAcuseConfirmadoTexto = acuse.activo ? String(acuse.texto || '') : null;
+    actualizarPreviaAcuseAsistente();
+
+    $('ast-cfg-tope-conv').value = Number.isInteger(a.conversacionesHora) ? String(a.conversacionesHora) : '12';
+    $('ast-cfg-tope-turnos').value = Number.isInteger(a.turnosHora) ? String(a.turnosHora) : '30';
+
+    estadoApp.asistenteConfigCargada = true;
+    estadoApp.asistenteConfigEditada = false;
+    estadoApp.asistenteFirmaDisponibles = '';
+    estadoApp.asistenteFirmaAlertas = '';
+    renderizarOpcionesIaAsistente();
+    renderizarAlertasInstalacionAsistente();
+  }
+
+  async function cargarConfigAsistente() {
+    try {
+      const cfg = await api('/api/config');
+      estadoApp.configActual = cfg;
+      rellenarConfigAsistente(cfg);
+      mostrarAviso('aviso-config-asistente', '');
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      if (err.tipo !== 'red') {
+        mostrarAviso('aviso-config-asistente', 'No se pudo cargar la configuración del asistente: ' + visibleTexto(err.message), 'error');
+      }
+    }
+  }
+
+  function obtenerCatalogoDisponiblesAsistente() {
+    const est = estadoApp.asistenteEstado;
+    if (est && Array.isArray(est.disponibles) && est.disponibles.length) {
+      return est.disponibles;
+    }
+    return null;
+  }
+
+  function renderizarOpcionesIaAsistente() {
+    const cont = $('ast-ia-lista');
+    const disponibles = obtenerCatalogoDisponiblesAsistente();
+    if (!disponibles) {
+      if (!cont.children.length) {
+        cont.replaceChildren(el('p', { class: 'texto-tenue', text: 'Comprobando herramientas instaladas…' }));
+      }
+      return;
+    }
+
+    const seleccionada = estadoApp.asistenteIaSeleccionada || 'claude-code';
+    const firma = disponibles
+      .map((d) => `${d.id}|${d.nombre || ''}|${Boolean(d.disponible)}|${d.motivo || ''}|${Boolean(d.app && d.app.instalada)}`)
+      .join(';;') + '::' + seleccionada;
+    if (firma === estadoApp.asistenteFirmaDisponibles) return;
+    estadoApp.asistenteFirmaDisponibles = firma;
+
+    cont.replaceChildren();
+    for (const d of disponibles) {
+      const id = String(d.id || '');
+      const nombre = visibleTexto(d.nombre || NOMBRES_IA_CONOCIDOS[id] || id);
+      const habilitada = Boolean(d.disponible);
+      const esSeleccionada = id === seleccionada;
+
+      const input = el('input', {
+        type: 'radio',
+        name: 'ast-ia',
+        value: id,
+        checked: esSeleccionada,
+        disabled: !habilitada,
+      });
+      input.addEventListener('change', () => {
+        if (!input.checked) return;
+        estadoApp.asistenteIaSeleccionada = id;
+        estadoApp.asistenteConfigEditada = true;
+        estadoApp.asistenteFirmaAlertas = '';
+        renderizarAlertasInstalacionAsistente();
+      });
+
+      const detalle = habilitada
+        ? el('span', {
+            class: 'asistente-ia-disponible',
+            text: d.app && d.app.nombre
+              ? (d.app.instalada ? `Disponible (app ${visibleTexto(d.app.nombre)} instalada)` : `CLI disponible (${visibleTexto(d.app.nombre)} de escritorio no instalada)`)
+              : 'Disponible',
+          })
+        : el('span', {
+            class: 'asistente-ia-motivo',
+            text: visibleTexto(d.motivo || 'No disponible en este equipo'),
+          });
+
+      const opcion = el('label', {
+        class: 'radio-opcion' + (!habilitada ? ' radio-opcion-deshabilitada' : ''),
+      },
+        input,
+        el('div', {},
+          el('strong', { text: nombre }),
+          detalle
+        )
+      );
+      cont.appendChild(opcion);
+    }
+  }
+
+  function renderizarAlertasInstalacionAsistente() {
+    const cont = $('asistente-alertas-instalacion');
+    const disponibles = obtenerCatalogoDisponiblesAsistente();
+    if (!disponibles) {
+      cont.hidden = true;
+      return;
+    }
+
+    const iaId = estadoApp.asistenteIaSeleccionada
+      || (estadoApp.asistenteEstado && estadoApp.asistenteEstado.ia)
+      || 'claude-code';
+    const iaObj = disponibles.find((d) => d && d.id === iaId);
+    const vistaElegida = $('ast-cfg-vista').value || 'app';
+
+    const faltantes = [];
+    if (iaObj && !iaObj.disponible) {
+      faltantes.push({
+        tipo: 'ia',
+        nombre: visibleTexto(iaObj.nombre || iaObj.id),
+        detalle: visibleTexto(iaObj.motivo || 'La herramienta de línea de comandos no está instalada en este equipo.'),
+        descarga: validarHrefSeguro(iaObj.descarga || ''),
+      });
+    }
+    if (vistaElegida === 'app' && iaObj && (!iaObj.app || !iaObj.app.instalada)) {
+      const nombreApp = visibleTexto((iaObj.app && iaObj.app.nombre) || iaObj.nombre || iaObj.id);
+      const urlApp = validarHrefSeguro((iaObj.app && iaObj.app.descarga) || iaObj.descarga || '');
+      faltantes.push({
+        tipo: 'app',
+        nombre: nombreApp,
+        detalle: 'Elegiste abrir las conversaciones en la aplicación de escritorio, pero no se encontró instalada.',
+        descarga: urlApp,
+      });
+    }
+
+    const firma = faltantes.map((f) => `${f.tipo}:${f.nombre}:${f.detalle}:${f.descarga || ''}`).join('||') + '::' + vistaElegida;
+    if (firma === estadoApp.asistenteFirmaAlertas) return;
+    estadoApp.asistenteFirmaAlertas = firma;
+
+    cont.replaceChildren();
+    if (!faltantes.length) {
+      cont.hidden = true;
+      return;
+    }
+
+    for (const item of faltantes) {
+      const acciones = el('div', { class: 'acciones-fila' });
+      if (item.descarga) {
+        acciones.appendChild(el('a', {
+          class: 'btn btn-peq btn-primario',
+          href: item.descarga,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          text: 'Instalar',
+        }));
+      } else {
+        acciones.appendChild(el('button', {
+          type: 'button',
+          class: 'btn btn-peq btn-primario',
+          disabled: true,
+          title: 'Esta herramienta no tiene descarga directa registrada',
+          text: 'Instalar',
+        }));
+      }
+
+      if (vistaElegida !== 'terminal') {
+        acciones.appendChild(el('button', {
+          type: 'button',
+          class: 'btn btn-peq btn-secundario',
+          text: 'Usar la terminal',
+          onClick: (ev) => elegirVistaAlternativaAsistente('terminal', ev.currentTarget),
+        }));
+      } else {
+        acciones.appendChild(el('button', {
+          type: 'button',
+          class: 'btn btn-peq btn-secundario',
+          disabled: true,
+          text: 'Usar la terminal',
+        }));
+      }
+
+      if (vistaElegida !== 'panel') {
+        acciones.appendChild(el('button', {
+          type: 'button',
+          class: 'btn btn-peq btn-secundario',
+          text: 'Ver en el panel',
+          onClick: (ev) => elegirVistaAlternativaAsistente('panel', ev.currentTarget),
+        }));
+      } else {
+        acciones.appendChild(el('button', {
+          type: 'button',
+          class: 'btn btn-peq btn-secundario',
+          disabled: true,
+          text: 'Ver en el panel',
+        }));
+      }
+
+      acciones.appendChild(el('button', {
+        type: 'button',
+        class: 'btn btn-peq btn-secundario',
+        text: 'Comprobar otra vez',
+        onClick: (ev) => comprobarInstalacionAsistente(ev.currentTarget),
+      }));
+
+      cont.appendChild(el('div', {
+        class: 'asistente-alerta-falta',
+        role: 'region',
+        'aria-label': 'No tienes instalado ' + item.nombre,
+      },
+        el('div', { class: 'asistente-alerta-texto' },
+          el('strong', { text: 'No tienes instalado ' + item.nombre }),
+          el('span', { class: 'texto-secundario', text: item.detalle })
+        ),
+        acciones
+      ));
+    }
+
+    cont.hidden = false;
+  }
+
+  async function elegirVistaAlternativaAsistente(nuevaVista, boton) {
+    if (!['terminal', 'panel'].includes(nuevaVista)) return;
+    $('ast-cfg-vista').value = nuevaVista;
+    estadoApp.asistenteFirmaAlertas = '';
+    renderizarAlertasInstalacionAsistente();
+
+    if (boton) boton.disabled = true;
+    try {
+      const guardado = await api('/api/config', {
+        method: 'PUT',
+        body: { asistente: { vista: nuevaVista } },
+      });
+      if (guardado && typeof guardado === 'object') {
+        estadoApp.configActual = guardado;
+      }
+      mostrarToast(nuevaVista === 'terminal'
+        ? 'Se usará la ventana de terminal para las conversaciones.'
+        : 'Las conversaciones se verán en este panel.');
+      await cargarAsistente(false);
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      mostrarAviso('aviso-asistente', 'No se pudo guardar el cambio de vista: ' + errorAsistenteLegible(err), 'error');
+    } finally {
+      if (boton && boton.isConnected) boton.disabled = false;
+    }
+  }
+
+  async function comprobarInstalacionAsistente(boton) {
+    if (boton) boton.disabled = true;
+    try {
+      estadoApp.asistenteFirmaDisponibles = '';
+      estadoApp.asistenteFirmaAlertas = '';
+      const est = await cargarAsistente(true);
+      if (!est) return;
+      const iaId = estadoApp.asistenteIaSeleccionada || est.ia || 'claude-code';
+      const iaObj = Array.isArray(est.disponibles) ? est.disponibles.find((d) => d && d.id === iaId) : null;
+      const vista = $('ast-cfg-vista').value || 'app';
+      const faltaIa = Boolean(iaObj && !iaObj.disponible);
+      const faltaApp = Boolean(vista === 'app' && iaObj && (!iaObj.app || !iaObj.app.instalada));
+      if (!faltaIa && !faltaApp) {
+        mostrarToast('Instalación detectada correctamente.');
+      } else if (faltaIa) {
+        mostrarToast('Todavía no se detecta ' + visibleTexto(iaObj.nombre || iaId) + ' en este equipo.');
+      } else {
+        const nombreApp = visibleTexto((iaObj.app && iaObj.app.nombre) || iaObj.nombre || iaId);
+        mostrarToast('Todavía no se detecta ' + nombreApp + ' en este equipo.');
+      }
+    } finally {
+      if (boton && boton.isConnected) boton.disabled = false;
+    }
+  }
+
+  function construirPayloadConfigAsistente() {
+    const nombre = ($('ast-cfg-nombre').value || '').trim().normalize('NFC');
+    if (!RE_NOMBRE_ASISTENTE.test(nombre)) {
+      $('ast-cfg-nombre').focus();
+      return { error: 'El nombre debe tener entre 3 y 20 letras o números, sin espacios ni símbolos.' };
+    }
+
+    const modelo = ($('ast-cfg-modelo').value || '').trim();
+    if (!RE_MODELO_ASISTENTE.test(modelo)) {
+      $('ast-cfg-modelo').focus();
+      return { error: 'El modelo solo admite letras, números y . _ : / - (máximo 80 caracteres, sin empezar con guion).' };
+    }
+
+    const quien = obtenerQuienSeleccionadoAsistente();
+    const resLista = parsearListaNumerosAsistente($('ast-cfg-lista').value);
+    if (!resLista.ok) {
+      if (quien === 'lista') {
+        $('ast-cfg-lista').focus();
+        return { error: resLista.error };
+      }
+    }
+    const listaGuardada = estadoApp.configActual
+      && estadoApp.configActual.asistente
+      && Array.isArray(estadoApp.configActual.asistente.lista)
+      ? estadoApp.configActual.asistente.lista
+      : [];
+    const listaFinal = resLista.ok ? resLista.numeros : listaGuardada;
+
+    const acuseActivo = $('ast-cfg-acuse-activo').checked;
+    const acuseTexto = $('ast-cfg-acuse-texto').value || '';
+    if (acuseTexto.length > 500) {
+      $('ast-cfg-acuse-texto').focus();
+      return { error: 'El texto del acuse no puede superar los 500 caracteres.' };
+    }
+    if (acuseActivo && !acuseTexto.trim()) {
+      $('ast-cfg-acuse-texto').focus();
+      return { error: 'Escribe el texto exacto del acuse antes de activarlo.' };
+    }
+
+    const convHora = Number($('ast-cfg-tope-conv').value);
+    if (!Number.isInteger(convHora) || convHora < 1 || convHora > 200) {
+      $('ast-cfg-tope-conv').focus();
+      return { error: 'El tope de conversaciones por hora debe ser un número entero entre 1 y 200.' };
+    }
+
+    const turnosHora = Number($('ast-cfg-tope-turnos').value);
+    if (!Number.isInteger(turnosHora) || turnosHora < 1 || turnosHora > 200) {
+      $('ast-cfg-tope-turnos').focus();
+      return { error: 'El tope de turnos por hora debe ser un número entero entre 1 y 200.' };
+    }
+
+    const radioIa = document.querySelector('input[name="ast-ia"]:checked');
+    const iaFallback = estadoApp.asistenteIaSeleccionada
+      || (estadoApp.configActual && estadoApp.configActual.asistente && estadoApp.configActual.asistente.ia)
+      || 'claude-code';
+    const ia = radioIa && radioIa.value ? radioIa.value : iaFallback;
+
+    const vista = ['app', 'terminal', 'panel'].includes($('ast-cfg-vista').value) ? $('ast-cfg-vista').value : 'app';
+    const siFalta = ['terminal', 'panel'].includes($('ast-cfg-sifalta').value) ? $('ast-cfg-sifalta').value : 'terminal';
+    const abrir = ['siempre', 'sin_teclear', 'nunca'].includes($('ast-cfg-abrir').value) ? $('ast-cfg-abrir').value : 'sin_teclear';
+
+    return {
+      asistente: {
+        activo: $('ast-cfg-activo').checked,
+        nombre,
+        ia,
+        modelo,
+        quien,
+        lista: listaFinal,
+        grupos: $('ast-cfg-grupos').checked,
+        vista,
+        siFalta,
+        abrir,
+        avisar: $('ast-cfg-avisar').checked,
+        acuse: {
+          activo: acuseActivo,
+          texto: acuseTexto,
+        },
+        conversacionesHora: convHora,
+        turnosHora,
+      },
+    };
+  }
+
+  function abrirDialogoAcuseAsistente(textoExacto) {
+    $('dialogo-acuse-texto-exacto').textContent = visibleTexto(textoExacto, true);
+    $('dialogo-acuse-asistente').showModal();
+  }
+
+  async function enviarGuardarConfigAsistente(asistentePayload) {
+    const btn = $('btn-guardar-asistente');
+    btn.disabled = true;
+    mostrarAviso('aviso-config-asistente', '');
+    try {
+      const guardado = await api('/api/config', {
+        method: 'PUT',
+        body: { asistente: asistentePayload },
+      });
+      if (guardado && typeof guardado === 'object') {
+        estadoApp.configActual = guardado;
+        rellenarConfigAsistente(guardado);
+      }
+      mostrarAviso('aviso-config-asistente', 'Configuración del asistente guardada.', 'sano');
+      mostrarToast('Configuración del asistente guardada.');
+      await cargarAsistente(false);
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      mostrarAviso('aviso-config-asistente', 'No se pudo guardar: ' + errorAsistenteLegible(err), 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function guardarConfigAsistente(ev) {
+    ev.preventDefault();
+    const validado = construirPayloadConfigAsistente();
+    if (validado.error) {
+      mostrarAviso('aviso-config-asistente', validado.error, 'error');
+      return;
+    }
+    const payload = validado.asistente;
+    if (payload.activo && !estadoApp.asistenteActivoConfirmado) {
+      $('ast-cfg-activo').checked = false;
+      $('dialogo-activar-asistente').showModal();
+      return;
+    }
+    if (payload.acuse.activo && payload.acuse.texto !== estadoApp.asistenteAcuseConfirmadoTexto) {
+      estadoApp.asistentePendienteGuardarTrasAcuse = true;
+      abrirDialogoAcuseAsistente(payload.acuse.texto);
+      return;
+    }
+    await enviarGuardarConfigAsistente(payload);
+  }
+
+  async function prepararConfianzaAsistente() {
+    const boton = $('btn-asistente-confianza');
+    boton.disabled = true;
+    try {
+      await api('/api/asistente/confianza', { method: 'POST', body: {} });
+      mostrarAviso('aviso-asistente', 'Se abrió Claude en asistente/. Acepta la confianza una sola vez; las conversaciones heredan esa confianza.', 'info');
+    } catch (err) {
+      mostrarAviso('aviso-asistente', 'No se pudo abrir Claude: ' + errorAsistenteLegible(err), 'error');
+    } finally {
+      boton.disabled = false;
+    }
+  }
+
+  function renderizarEncabezadoEstadoAsistente() {
+    const est = estadoApp.asistenteEstado;
+    $('btn-asistente-confianza').hidden = !est || !String(est.aviso || '').includes('confianza');
+    const insignia = $('asistente-estado-insignia');
+    const topesEl = $('asistente-topes-resumen');
+    if (!est) {
+      insignia.className = 'etiqueta';
+      insignia.textContent = estadoApp.asistenteCargando ? 'Comprobando…' : 'Sin datos';
+      topesEl.textContent = '';
+      mostrarAviso('aviso-motor-asistente', '');
+      return;
+    }
+
+    if (est.activo) {
+      insignia.className = 'etiqueta etiqueta-sano';
+      insignia.textContent = `Activo · @${visibleTexto(est.nombre || 'asistente')}`;
+    } else {
+      insignia.className = 'etiqueta';
+      insignia.textContent = 'Apagado';
+    }
+
+    const cfgAst = estadoApp.configActual && estadoApp.configActual.asistente
+      ? estadoApp.configActual.asistente
+      : {};
+    const maxConv = Number.isInteger(cfgAst.conversacionesHora) ? cfgAst.conversacionesHora : 12;
+    const maxTurnos = Number.isInteger(cfgAst.turnosHora) ? cfgAst.turnosHora : 30;
+    const usoConv = est.topes && Number.isFinite(Number(est.topes.conversaciones)) ? Number(est.topes.conversaciones) : 0;
+    const usoTurnos = est.topes && Number.isFinite(Number(est.topes.turnos)) ? Number(est.topes.turnos) : 0;
+    topesEl.textContent = `Última hora: ${usoConv}/${maxConv} conversaciones · ${usoTurnos}/${maxTurnos} turnos`;
+
+    if (est.aviso) {
+      mostrarAviso('aviso-motor-asistente', visibleTexto(est.aviso), 'alerta');
+    } else {
+      mostrarAviso('aviso-motor-asistente', '');
+    }
+  }
+
+  function ordenarConversacionesAsistente(lista) {
+    if (!Array.isArray(lista)) return [];
+    return lista.slice().sort((a, b) => {
+      const ta = parsearFecha(a && (a.ultima || a.creada));
+      const tb = parsearFecha(b && (b.ultima || b.creada));
+      return (tb ? tb.getTime() : 0) - (ta ? ta.getTime() : 0);
+    });
+  }
+
+  function actualizarFilaConversacionAsistente(fila, conv) {
+    const esActiva = conv.id === estadoApp.asistenteConvId;
+    fila.className = 'asistente-conv-fila' + (esActiva ? ' activa' : '');
+
+    const btnSel = fila._btnSel;
+    const btnAbrir = fila._btnAbrir;
+    const avatar = fila._avatar;
+    const nombreEl = fila._nombreEl;
+    const grupoTag = fila._grupoTag;
+    const horaEl = fila._horaEl;
+    const extractoEl = fila._extractoEl;
+    const estadoTag = fila._estadoTag;
+
+    const esGrupo = String(conv.chat || '').endsWith('@g.us');
+    const nombreVisible = visibleTexto(conv.nombre || formatearCuenta(conv.chat));
+    const estInfo = estadoLegibleAsistente(conv.estado);
+    const fechaUltima = parsearFecha(conv.ultima || conv.creada);
+    const cantMensajes = Number(conv.mensajes) || 0;
+    const textoMensajes = cantMensajes === 1 ? '1 mensaje' : `${fmtNumero.format(cantMensajes)} mensajes`;
+
+    if (esActiva) btnSel.setAttribute('aria-current', 'true');
+    else btnSel.removeAttribute('aria-current');
+
+    avatar.textContent = inicialesChat(conv.nombre || conv.chat, conv.chat);
+    avatar.className = 'chat-avatar' + (esGrupo ? ' chat-avatar-grupo' : '');
+    nombreEl.textContent = nombreVisible;
+    grupoTag.hidden = !esGrupo;
+    horaEl.textContent = fechaUltima ? formatearFechaCortaOHora(fechaUltima) : '';
+    extractoEl.textContent = `${textoMensajes} · ${nombreIaLegible(conv.ia)}`;
+    estadoTag.className = estInfo.clase;
+    estadoTag.textContent = estInfo.texto;
+    btnAbrir.setAttribute('aria-label', 'Abrir conversación con ' + nombreVisible);
+  }
+
+  function crearFilaConversacionAsistente(conv) {
+    const avatar = el('span', { class: 'chat-avatar', 'aria-hidden': 'true' });
+    const nombreEl = el('span', { class: 'chat-item-nombre' });
+    const grupoTag = el('span', { class: 'chat-etiqueta-mini', text: 'Grupo', hidden: true });
+    const horaEl = el('span', { class: 'chat-item-hora' });
+    const extractoEl = el('span', { class: 'chat-item-extracto' });
+    const estadoTag = el('span', { class: 'etiqueta' });
+
+    const btnSel = el('button', {
+      type: 'button',
+      class: 'asistente-conv-item',
+      onClick: () => seleccionarConversacionAsistente(conv.id, true),
+    },
+      avatar,
+      el('div', { class: 'chat-item-cuerpo' },
+        el('div', { class: 'chat-item-linea1' },
+          el('div', { class: 'chat-item-nombre-wrap' }, nombreEl, grupoTag),
+          horaEl
+        ),
+        el('div', { class: 'chat-item-linea2' },
+          extractoEl,
+          estadoTag
+        )
+      )
+    );
+
+    const btnAbrir = el('button', {
+      type: 'button',
+      class: 'btn btn-peq btn-secundario asistente-conv-abrir',
+      text: 'Abrir',
+      onClick: (ev) => abrirConversacionAsistente(conv.id, ev.currentTarget),
+    });
+
+    const fila = el('div', {
+      class: 'asistente-conv-fila',
+      role: 'listitem',
+      'data-conv-id': conv.id,
+    }, btnSel, btnAbrir);
+
+    fila._btnSel = btnSel;
+    fila._btnAbrir = btnAbrir;
+    fila._avatar = avatar;
+    fila._nombreEl = nombreEl;
+    fila._grupoTag = grupoTag;
+    fila._horaEl = horaEl;
+    fila._extractoEl = extractoEl;
+    fila._estadoTag = estadoTag;
+
+    actualizarFilaConversacionAsistente(fila, conv);
+    return fila;
+  }
+
+  function renderizarListaConversacionesAsistente() {
+    const layout = $('asistente-layout');
+    const estadoCaja = $('asistente-lista-estado');
+    const listaCont = $('asistente-lista-conv');
+    const est = estadoApp.asistenteEstado;
+
+    if (!est) {
+      layout.classList.add('asistente-layout-vacio');
+      listaCont.hidden = true;
+      estadoCaja.hidden = false;
+      estadoCaja.textContent = estadoApp.asistenteError
+        ? 'No se pudieron cargar las conversaciones del asistente.'
+        : 'Cargando conversaciones…';
+      return;
+    }
+
+    const conversaciones = ordenarConversacionesAsistente(est.conversaciones);
+    if (!conversaciones.length) {
+      layout.classList.add('asistente-layout-vacio');
+      layout.classList.remove('mostrando-detalle');
+      listaCont.hidden = true;
+      listaCont.replaceChildren();
+      estadoCaja.hidden = false;
+      const mencion = '@' + visibleTexto(est.nombre || 'asistente');
+      estadoCaja.textContent = est.activo
+        ? `Aún no hay conversaciones. Cuando alguien escriba ${mencion} en un chat permitido, aparecerá aquí.`
+        : `El asistente está apagado y todavía no hay conversaciones registradas. Actívalo abajo para responder a ${mencion}.`;
+      estadoApp.asistenteConvId = '';
+      estadoApp.asistenteDetalle = null;
+      $('asistente-detalle-activo').hidden = true;
+      $('asistente-detalle-vacio').hidden = false;
+      return;
+    }
+
+    layout.classList.remove('asistente-layout-vacio');
+    estadoCaja.hidden = true;
+    listaCont.hidden = false;
+
+    if (estadoApp.asistenteConvId && !conversaciones.some((c) => c.id === estadoApp.asistenteConvId)) {
+      estadoApp.asistenteConvId = '';
+      estadoApp.asistenteDetalle = null;
+      $('asistente-detalle-activo').hidden = true;
+      $('asistente-detalle-vacio').hidden = false;
+      layout.classList.remove('mostrando-detalle');
+    }
+
+    const existentes = new Map();
+    for (const hijo of [...listaCont.children]) {
+      const cid = hijo.getAttribute('data-conv-id');
+      if (cid) existentes.set(cid, hijo);
+    }
+
+    const vigentes = new Set(conversaciones.map((c) => c.id));
+    for (const [cid, nodo] of existentes.entries()) {
+      if (!vigentes.has(cid)) {
+        nodo.remove();
+        existentes.delete(cid);
+      }
+    }
+
+    conversaciones.forEach((conv, indice) => {
+      let fila = existentes.get(conv.id);
+      if (!fila) {
+        fila = crearFilaConversacionAsistente(conv);
+      } else {
+        actualizarFilaConversacionAsistente(fila, conv);
+      }
+      const actualEnIndice = listaCont.children[indice];
+      if (actualEnIndice !== fila) {
+        listaCont.insertBefore(fila, actualEnIndice || null);
+      }
+    });
+  }
+
+  async function cargarAsistente(mostrarCarga) {
+    if (mostrarCarga && !estadoApp.asistenteEstado) {
+      estadoApp.asistenteCargando = true;
+      renderizarEncabezadoEstadoAsistente();
+      renderizarListaConversacionesAsistente();
+    }
+    try {
+      const datos = await api('/api/asistente');
+      estadoApp.asistenteCargando = false;
+      estadoApp.asistenteError = '';
+      estadoApp.asistenteEstado = datos;
+      if (mostrarCarga) mostrarAviso('aviso-asistente', '');
+
+      if (!estadoApp.asistenteConfigCargada && datos) {
+        estadoApp.asistenteIaSeleccionada = datos.ia || 'claude-code';
+      }
+
+      renderizarEncabezadoEstadoAsistente();
+      renderizarOpcionesIaAsistente();
+      renderizarAlertasInstalacionAsistente();
+      renderizarListaConversacionesAsistente();
+      return datos;
+    } catch (err) {
+      estadoApp.asistenteCargando = false;
+      if (err.tipo === 'auth') return null;
+      estadoApp.asistenteError = errorAsistenteLegible(err);
+      renderizarEncabezadoEstadoAsistente();
+      renderizarListaConversacionesAsistente();
+      if (mostrarCarga && err.tipo !== 'red') {
+        mostrarAviso('aviso-asistente', 'No se pudo consultar el asistente: ' + estadoApp.asistenteError, 'error');
+      }
+      return null;
+    }
+  }
+
+  function seleccionarConversacionAsistente(id, abrirEnMovil) {
+    if (!id) return;
+    const cambio = estadoApp.asistenteConvId !== id;
+    estadoApp.asistenteConvId = id;
+    if (abrirEnMovil) {
+      $('asistente-layout').classList.add('mostrando-detalle');
+    }
+    renderizarListaConversacionesAsistente();
+    mostrarAviso('aviso-detalle-asistente', '');
+    $('asistente-detalle-vacio').hidden = true;
+    $('asistente-detalle-activo').hidden = false;
+
+    const resumen = estadoApp.asistenteEstado && Array.isArray(estadoApp.asistenteEstado.conversaciones)
+      ? estadoApp.asistenteEstado.conversaciones.find((c) => c.id === id)
+      : null;
+    if (resumen && (!estadoApp.asistenteDetalle || estadoApp.asistenteDetalle.id !== id)) {
+      actualizarCabeceraDetalleAsistente({ ...resumen, continuar: '', entradas: [] });
+    }
+    cargarDetalleAsistente(id, cambio);
+  }
+
+  function actualizarCabeceraDetalleAsistente(detalle) {
+    const esGrupo = String(detalle.chat || '').endsWith('@g.us');
+    const nombreVisible = visibleTexto(detalle.nombre || formatearCuenta(detalle.chat));
+    const avatar = $('asistente-detalle-avatar');
+    avatar.textContent = inicialesChat(detalle.nombre || detalle.chat, detalle.chat);
+    avatar.className = 'chat-avatar' + (esGrupo ? ' chat-avatar-grupo' : '');
+
+    $('asistente-detalle-titulo').textContent = nombreVisible;
+    const estInfo = estadoLegibleAsistente(detalle.estado);
+    const estBadge = $('asistente-detalle-estado');
+    estBadge.className = estInfo.clase;
+    estBadge.textContent = estInfo.texto;
+
+    const meta = [];
+    meta.push(esGrupo ? 'Grupo' : visibleTexto(formatearCuenta(detalle.chat)));
+    meta.push(nombreIaLegible(detalle.ia));
+    const cant = Number(detalle.mensajes) || 0;
+    meta.push(cant === 1 ? '1 mensaje' : `${fmtNumero.format(cant)} mensajes`);
+    if (detalle.ultima) meta.push('Última actividad: ' + formatearFechaHora(detalle.ultima));
+    $('asistente-detalle-meta').textContent = meta.join(' · ');
+
+    const enCurso = detalle.estado === 'analizando' || detalle.estado === 'en_cola';
+    const btnDetener = $('btn-asistente-detener');
+    btnDetener.disabled = !enCurso;
+    btnDetener.title = enCurso ? 'Cortar el análisis en curso' : 'No hay un análisis en curso en esta conversación';
+
+    const btnSeg = $('btn-asistente-seguimiento');
+    const cerrada = detalle.estado === 'cerrada' || detalle.estado === 'detenida';
+    if (cerrada) {
+      btnSeg.textContent = 'Retomar';
+      btnSeg.className = 'btn btn-peq btn-primario';
+    } else {
+      btnSeg.textContent = 'Dejar de seguir';
+      btnSeg.className = 'btn btn-peq btn-peligro';
+    }
+
+    const continuarWrap = $('asistente-continuar-wrap');
+    if (detalle.continuar) {
+      $('asistente-continuar-cmd').textContent = detalle.continuar;
+      continuarWrap.hidden = false;
+    } else {
+      $('asistente-continuar-cmd').textContent = '';
+      continuarWrap.hidden = true;
+    }
+  }
+
+  function crearNodoEntradaAsistente(convId, entrada, indice) {
+    const tipo = String(entrada && entrada.tipo || 'mensaje');
+    const tsTexto = formatearFechaHora(entrada && entrada.ts);
+
+    if (tipo === 'analisis') {
+      const cabecera = el('div', { class: 'asistente-entrada-cabecera' },
+        el('span', { class: 'asistente-entrada-autor', text: 'Análisis · ' + nombreIaLegible(entrada.quien) }),
+        el('time', { class: 'burbuja-hora', datetime: entrada.ts || '', text: tsTexto })
+      );
+      const tarjeta = el('article', { class: 'asistente-entrada-analisis' }, cabecera);
+
+      if (entrada.texto) {
+        tarjeta.appendChild(el('div', {
+          class: 'asistente-entrada-texto',
+          text: visibleTexto(entrada.texto, true),
+        }));
+      }
+
+      if (typeof entrada.borrador === 'string' && entrada.borrador.trim()) {
+        const claveBorrador = `${convId}:${indice}:${entrada.ts || ''}`;
+        const idCampo = `ast-borrador-${indice}`;
+        const inicial = estadoApp.borradoresAsistente.has(claveBorrador)
+          ? estadoApp.borradoresAsistente.get(claveBorrador)
+          : entrada.borrador;
+
+        const ta = el('textarea', {
+          id: idCampo,
+          class: 'campo asistente-borrador-texto',
+          rows: '3',
+        });
+        ta.value = inicial;
+        ta.addEventListener('input', () => {
+          estadoApp.borradoresAsistente.set(claveBorrador, ta.value);
+        });
+
+        const avisoBorrador = el('div', {
+          class: 'aviso aviso-sano',
+          role: 'status',
+          'aria-live': 'polite',
+          hidden: !estadoApp.borradoresEnviadosAsistente.has(claveBorrador),
+        });
+        const poblarAvisoPendiente = () => {
+          avisoBorrador.replaceChildren(
+            document.createTextNode('Llevado a la Bandeja: queda pendiente de tu aprobación antes de enviarse.'),
+            el('button', {
+              type: 'button',
+              class: 'btn-enlace',
+              text: 'Ir a la Bandeja',
+              onClick: () => cambiarVista('bandeja'),
+            })
+          );
+          avisoBorrador.hidden = false;
+        };
+        if (estadoApp.borradoresEnviadosAsistente.has(claveBorrador)) {
+          poblarAvisoPendiente();
+        }
+
+        const btnLlevar = el('button', {
+          type: 'button',
+          class: 'btn btn-peq btn-primario',
+          text: 'Llevar a la bandeja',
+        });
+        btnLlevar.addEventListener('click', () => {
+          llevarBorradorAsistente(convId, claveBorrador, ta, avisoBorrador, poblarAvisoPendiente, btnLlevar);
+        });
+
+        tarjeta.appendChild(el('div', { class: 'asistente-borrador-caja' },
+          el('label', { class: 'asistente-borrador-etiqueta', for: idCampo, text: 'Borrador de respuesta (editable)' }),
+          ta,
+          avisoBorrador,
+          el('div', { class: 'asistente-borrador-pie' },
+            el('span', { class: 'texto-tenue', text: 'Quedará en la Bandeja pendiente de tu aprobación.' }),
+            btnLlevar
+          )
+        ));
+      }
+
+      return tarjeta;
+    }
+
+    if (tipo === 'error') {
+      return el('article', { class: 'asistente-entrada-error', role: 'alert' },
+        el('div', { class: 'asistente-entrada-cabecera' },
+          el('span', {
+            class: 'asistente-entrada-error-titulo',
+            text: 'Error en el análisis · ' + nombreIaLegible(entrada.quien),
+          }),
+          el('time', { class: 'burbuja-hora', datetime: entrada.ts || '', text: tsTexto })
+        ),
+        el('p', { class: 'asistente-entrada-texto', text: errorAsistenteLegible(entrada.texto) })
+      );
+    }
+
+    const esDueno = entrada.esDueño === true;
+    const burbuja = el('article', {
+      class: 'burbuja' + (esDueno ? ' burbuja-propia' : ''),
+    },
+      el('span', {
+        class: 'burbuja-remitente',
+        text: esDueno ? 'Tú' : visibleTexto(entrada.quien || 'Contacto'),
+      })
+    );
+
+    if (entrada.adjunto) {
+      const baseAdj = nombreArchivoMedia(entrada.adjunto) || entrada.adjunto;
+      const fotos = Array.isArray(entrada.fotogramas) && entrada.fotogramas.length
+        ? ` (${entrada.fotogramas.length} fotogramas)`
+        : '';
+      burbuja.appendChild(el('span', {
+        class: 'asistente-adjunto-etiqueta',
+        text: 'Adjunto: ' + visibleTexto(baseAdj) + fotos,
+      }));
+    }
+
+    if (entrada.texto) {
+      const pTexto = el('p', { class: 'burbuja-texto' });
+      poblarTextoConEnlaces(pTexto, visibleTexto(entrada.texto, true));
+      burbuja.appendChild(pTexto);
+    } else if (!entrada.adjunto && !entrada.nota) {
+      burbuja.appendChild(el('span', { class: 'burbuja-etiqueta-tipo', text: '[Mensaje sin texto]' }));
+    }
+
+    if (entrada.nota) {
+      burbuja.appendChild(el('div', {
+        class: 'asistente-entrada-nota',
+        text: visibleTexto(entrada.nota, true),
+      }));
+    }
+
+    burbuja.appendChild(el('div', { class: 'burbuja-pie' },
+      el('time', { class: 'burbuja-hora', datetime: entrada.ts || '', text: tsTexto })
+    ));
+
+    return burbuja;
+  }
+
+  function claveEntradaDetalleAsistente(convId, entrada, indice) {
+    return [
+      convId,
+      indice,
+      entrada && entrada.tipo || '',
+      entrada && entrada.ts || '',
+      entrada && entrada.quien || '',
+      entrada && entrada.esDueño === true,
+      entrada && entrada.texto || '',
+      entrada && entrada.borrador || '',
+      entrada && entrada.adjunto || '',
+      entrada && entrada.nota || '',
+    ].join('|');
+  }
+
+  function renderizarEntradasDetalleAsistente(detalle, forzarScroll) {
+    const cont = $('asistente-detalle-entradas');
+    const entradas = Array.isArray(detalle.entradas) ? detalle.entradas : [];
+    const cambioConv = cont.getAttribute('data-conv-id') !== detalle.id;
+
+    const estabaAlFinal = forzarScroll || cambioConv || (cont.scrollHeight - cont.scrollTop - cont.clientHeight < 72);
+    const scrollPrevio = cont.scrollTop;
+
+    if (cambioConv) {
+      cont.replaceChildren();
+      cont.setAttribute('data-conv-id', detalle.id);
+    }
+
+    if (!entradas.length) {
+      if (!cont.querySelector('[data-vacio="1"]')) {
+        cont.replaceChildren(el('p', {
+          class: 'estado-vacio-linea',
+          'data-vacio': '1',
+          text: 'Esta conversación aún no tiene entradas registradas.',
+        }));
+      }
+      return;
+    }
+
+    const avisoVacio = cont.querySelector('[data-vacio="1"]');
+    if (avisoVacio) avisoVacio.remove();
+
+    let huboCambios = false;
+    entradas.forEach((entrada, idx) => {
+      const clave = claveEntradaDetalleAsistente(detalle.id, entrada, idx);
+      const existente = cont.children[idx];
+      if (existente && existente.getAttribute('data-clave-entrada') === clave) {
+        return;
+      }
+      const nuevo = crearNodoEntradaAsistente(detalle.id, entrada, idx);
+      nuevo.setAttribute('data-clave-entrada', clave);
+      if (existente) {
+        cont.replaceChild(nuevo, existente);
+      } else {
+        cont.appendChild(nuevo);
+      }
+      huboCambios = true;
+    });
+
+    while (cont.children.length > entradas.length) {
+      cont.lastElementChild.remove();
+      huboCambios = true;
+    }
+
+    if (huboCambios || forzarScroll) {
+      if (estabaAlFinal) {
+        cont.scrollTop = cont.scrollHeight;
+      } else {
+        cont.scrollTop = scrollPrevio;
+      }
+    }
+  }
+
+  async function cargarDetalleAsistente(id, mostrarCarga) {
+    if (!id) return;
+    const seq = ++estadoApp.asistenteSeqDetalle;
+    const cargandoEl = $('asistente-detalle-cargando');
+    if (mostrarCarga) {
+      cargandoEl.hidden = false;
+    }
+
+    try {
+      const detalle = await api('/api/asistente/' + encodeURIComponent(id));
+      if (seq !== estadoApp.asistenteSeqDetalle || estadoApp.asistenteConvId !== id) return;
+      cargandoEl.hidden = true;
+      estadoApp.asistenteDetalle = detalle;
+      actualizarCabeceraDetalleAsistente(detalle);
+      renderizarEntradasDetalleAsistente(detalle, mostrarCarga);
+    } catch (err) {
+      if (seq !== estadoApp.asistenteSeqDetalle || estadoApp.asistenteConvId !== id) return;
+      cargandoEl.hidden = true;
+      if (err.tipo === 'auth') return;
+      if (mostrarCarga && err.tipo !== 'red') {
+        mostrarAviso('aviso-detalle-asistente', 'No se pudo cargar la conversación: ' + errorAsistenteLegible(err), 'error');
+      }
+    }
+  }
+
+  async function abrirConversacionAsistente(id, boton) {
+    if (!id) return;
+    if (boton) boton.disabled = true;
+    try {
+      const res = await api('/api/asistente/' + encodeURIComponent(id) + '/abrir', {
+        method: 'POST',
+        body: {},
+      });
+      const vistaUsada = res && res.vista ? res.vista : 'panel';
+      seleccionarConversacionAsistente(id, vistaUsada === 'panel' || window.innerWidth > 780);
+      if (vistaUsada === 'app') {
+        mostrarToast('Conversación abierta en la aplicación de escritorio.');
+      } else if (vistaUsada === 'terminal') {
+        mostrarToast('Conversación abierta en una ventana de terminal.');
+      } else {
+        $('asistente-layout').classList.add('mostrando-detalle');
+        const vistaPreferida = estadoApp.configActual
+          && estadoApp.configActual.asistente
+          && estadoApp.configActual.asistente.vista;
+        if (vistaPreferida && vistaPreferida !== 'panel') {
+          mostrarToast('Mostrando en este panel (la otra vista no estuvo disponible para esta sesión).');
+        } else {
+          mostrarToast('Conversación abierta en el panel.');
+        }
+      }
+      await cargarAsistente(false);
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      mostrarAviso('aviso-asistente', 'No se pudo abrir la conversación: ' + errorAsistenteLegible(err), 'error');
+    } finally {
+      if (boton && boton.isConnected) boton.disabled = false;
+    }
+  }
+
+  async function detenerConversacionAsistente() {
+    const id = estadoApp.asistenteConvId;
+    if (!id) return;
+    const btn = $('btn-asistente-detener');
+    btn.disabled = true;
+    mostrarAviso('aviso-detalle-asistente', '');
+    try {
+      await api('/api/asistente/' + encodeURIComponent(id) + '/detener', {
+        method: 'POST',
+        body: {},
+      });
+      mostrarToast('Análisis detenido.');
+      await Promise.all([
+        cargarAsistente(false),
+        cargarDetalleAsistente(id, false),
+      ]);
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      mostrarAviso('aviso-detalle-asistente', 'No se pudo detener el análisis: ' + errorAsistenteLegible(err), 'error');
+      btn.disabled = false;
+    }
+  }
+
+  function solicitarSeguimientoConversacionAsistente() {
+    const detalle = estadoApp.asistenteDetalle;
+    const id = estadoApp.asistenteConvId;
+    if (!id) return;
+    const estado = detalle && detalle.id === id ? detalle.estado : '';
+    if (estado === 'cerrada' || estado === 'detenida') {
+      retomarConversacionAsistente(id);
+      return;
+    }
+    estadoApp.asistenteConvPorCerrar = id;
+    $('dialogo-cerrar-asistente').showModal();
+  }
+
+  async function confirmarCerrarConversacionAsistente() {
+    const id = estadoApp.asistenteConvPorCerrar;
+    if (!id) return;
+    const btn = $('btn-confirmar-cerrar-asistente');
+    btn.disabled = true;
+    try {
+      const res = await api('/api/asistente/' + encodeURIComponent(id) + '/cerrar', {
+        method: 'POST',
+        body: {},
+      });
+      $('dialogo-cerrar-asistente').close();
+      estadoApp.asistenteConvPorCerrar = null;
+      const omitidos = Number(res && res.omitidos) || 0;
+      const msg = omitidos > 0
+        ? (omitidos === 1
+            ? 'Se dejó de seguir el chat. 1 mensaje recién llegado quedó sin analizar.'
+            : `Se dejó de seguir el chat. ${fmtNumero.format(omitidos)} mensajes recién llegados quedaron sin analizar.`)
+        : 'Se dejó de seguir esta conversación.';
+      mostrarAviso('aviso-detalle-asistente', msg, 'info');
+      mostrarToast(msg);
+      await Promise.all([
+        cargarAsistente(false),
+        cargarDetalleAsistente(id, false),
+      ]);
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      $('dialogo-cerrar-asistente').close();
+      estadoApp.asistenteConvPorCerrar = null;
+      mostrarAviso('aviso-detalle-asistente', 'No se pudo cerrar la conversación: ' + errorAsistenteLegible(err), 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function retomarConversacionAsistente(id) {
+    const btn = $('btn-asistente-seguimiento');
+    btn.disabled = true;
+    mostrarAviso('aviso-detalle-asistente', '');
+    try {
+      await api('/api/asistente/' + encodeURIComponent(id) + '/reabrir', {
+        method: 'POST',
+        body: {},
+      });
+      mostrarAviso('aviso-detalle-asistente', 'Conversación retomada. Los mensajes que lleguen desde ahora volverán a entrar aquí.', 'sano');
+      mostrarToast('Conversación retomada.');
+      await Promise.all([
+        cargarAsistente(false),
+        cargarDetalleAsistente(id, false),
+      ]);
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      mostrarAviso('aviso-detalle-asistente', errorAsistenteLegible(err), 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function llevarBorradorAsistente(convId, claveBorrador, textarea, avisoNodo, poblarAvisoPendiente, boton) {
+    const texto = (textarea.value || '').trim();
+    if (!texto) {
+      avisoNodo.className = 'aviso aviso-error';
+      avisoNodo.textContent = 'Escribe un mensaje en el borrador antes de llevarlo a la Bandeja.';
+      avisoNodo.hidden = false;
+      textarea.focus();
+      return;
+    }
+    boton.disabled = true;
+    try {
+      await api('/api/asistente/' + encodeURIComponent(convId) + '/borrador', {
+        method: 'POST',
+        body: { texto },
+      });
+      estadoApp.borradoresEnviadosAsistente.add(claveBorrador);
+      avisoNodo.className = 'aviso aviso-sano';
+      poblarAvisoPendiente();
+      mostrarToast('Borrador guardado en la Bandeja (pendiente de aprobación).');
+      cargarBandeja(true);
+    } catch (err) {
+      if (err.tipo === 'auth') return;
+      avisoNodo.className = 'aviso aviso-error';
+      avisoNodo.textContent = 'No se pudo llevar el borrador a la Bandeja: ' + errorAsistenteLegible(err);
+      avisoNodo.hidden = false;
+    } finally {
+      if (boton.isConnected) boton.disabled = false;
+    }
   }
 
   /* ------------------------------------------------------------------ *
@@ -4631,6 +5961,163 @@
     for (const btn of document.querySelectorAll('[data-copiar]')) {
       btn.addEventListener('click', () => copiarComando(btn.getAttribute('data-copiar')));
     }
+
+    // Asistente por mención
+    $('btn-asistente-confianza').addEventListener('click', prepararConfianzaAsistente);
+    $('btn-refrescar-asistente').addEventListener('click', () => {
+      estadoApp.asistenteFirmaDisponibles = '';
+      estadoApp.asistenteFirmaAlertas = '';
+      cargarAsistente(true);
+      if (estadoApp.asistenteConvId) {
+        cargarDetalleAsistente(estadoApp.asistenteConvId, false);
+      }
+    });
+    $('btn-ir-config-asistente').addEventListener('click', (ev) => {
+      ev.preventDefault();
+      const sec = $('asistente-config-seccion');
+      if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const chk = $('ast-cfg-activo');
+      if (chk) chk.focus({ preventScroll: true });
+    });
+    $('btn-volver-asistente-lista').addEventListener('click', () => {
+      $('asistente-layout').classList.remove('mostrando-detalle');
+    });
+    $('btn-asistente-abrir').addEventListener('click', (ev) => {
+      if (estadoApp.asistenteConvId) {
+        abrirConversacionAsistente(estadoApp.asistenteConvId, ev.currentTarget);
+      }
+    });
+    $('btn-asistente-detener').addEventListener('click', detenerConversacionAsistente);
+    $('btn-asistente-seguimiento').addEventListener('click', solicitarSeguimientoConversacionAsistente);
+    $('btn-copiar-continuar').addEventListener('click', () => {
+      const cmd = estadoApp.asistenteDetalle && estadoApp.asistenteDetalle.continuar;
+      if (cmd) copiarComando(cmd);
+    });
+
+    $('form-asistente').addEventListener('input', () => {
+      estadoApp.asistenteConfigEditada = true;
+    });
+    $('form-asistente').addEventListener('change', () => {
+      estadoApp.asistenteConfigEditada = true;
+    });
+
+    $('ast-cfg-activo').addEventListener('change', () => {
+      if ($('ast-cfg-activo').checked) {
+        if (!estadoApp.asistenteActivoConfirmado) {
+          $('ast-cfg-activo').checked = false;
+          $('dialogo-activar-asistente').showModal();
+        }
+      } else {
+        estadoApp.asistenteActivoConfirmado = false;
+      }
+    });
+    $('btn-cancelar-activar-asistente').addEventListener('click', () => {
+      $('dialogo-activar-asistente').close();
+      $('ast-cfg-activo').focus();
+    });
+    $('dialogo-activar-asistente').addEventListener('click', (ev) => {
+      if (ev.target === $('dialogo-activar-asistente')) {
+        $('dialogo-activar-asistente').close();
+        $('ast-cfg-activo').focus();
+      }
+    });
+    $('btn-confirmar-activar-asistente').addEventListener('click', () => {
+      estadoApp.asistenteActivoConfirmado = true;
+      $('ast-cfg-activo').checked = true;
+      estadoApp.asistenteConfigEditada = true;
+      $('dialogo-activar-asistente').close();
+      mostrarAviso('aviso-config-asistente', 'Asistente listo para activarse. Pulsa "Guardar configuración" para aplicarlo.', 'info');
+      $('btn-guardar-asistente').focus();
+    });
+
+    $('ast-cfg-nombre').addEventListener('input', actualizarPreviaNombreAsistente);
+
+    for (const radio of document.querySelectorAll('input[name="ast-quien"]')) {
+      radio.addEventListener('change', actualizarVisibilidadListaAsistente);
+    }
+
+    $('ast-cfg-vista').addEventListener('change', () => {
+      estadoApp.asistenteFirmaAlertas = '';
+      renderizarAlertasInstalacionAsistente();
+    });
+
+    $('ast-cfg-acuse-texto').addEventListener('input', actualizarPreviaAcuseAsistente);
+    $('ast-cfg-acuse-activo').addEventListener('change', () => {
+      if ($('ast-cfg-acuse-activo').checked) {
+        const texto = $('ast-cfg-acuse-texto').value || '';
+        if (texto.trim()) {
+          $('ast-cfg-acuse-activo').checked = false;
+          estadoApp.asistentePendienteGuardarTrasAcuse = false;
+          abrirDialogoAcuseAsistente(texto);
+        } else {
+          estadoApp.asistenteAcuseConfirmadoTexto = null;
+          actualizarPreviaAcuseAsistente();
+          $('ast-cfg-acuse-texto').focus();
+        }
+      } else {
+        estadoApp.asistenteAcuseConfirmadoTexto = null;
+        actualizarPreviaAcuseAsistente();
+      }
+    });
+    $('btn-cancelar-acuse-asistente').addEventListener('click', () => {
+      const eraAlGuardar = estadoApp.asistentePendienteGuardarTrasAcuse;
+      estadoApp.asistentePendienteGuardarTrasAcuse = false;
+      $('dialogo-acuse-asistente').close();
+      if (!eraAlGuardar) {
+        $('ast-cfg-acuse-activo').checked = false;
+        actualizarPreviaAcuseAsistente();
+        $('ast-cfg-acuse-activo').focus();
+      } else {
+        $('ast-cfg-acuse-texto').focus();
+      }
+    });
+    $('dialogo-acuse-asistente').addEventListener('click', (ev) => {
+      if (ev.target === $('dialogo-acuse-asistente')) {
+        $('btn-cancelar-acuse-asistente').click();
+      }
+    });
+    $('btn-confirmar-acuse-asistente').addEventListener('click', async () => {
+      const texto = $('ast-cfg-acuse-texto').value || '';
+      estadoApp.asistenteAcuseConfirmadoTexto = texto;
+      $('ast-cfg-acuse-activo').checked = true;
+      estadoApp.asistenteConfigEditada = true;
+      actualizarPreviaAcuseAsistente();
+      const guardarAhora = estadoApp.asistentePendienteGuardarTrasAcuse;
+      estadoApp.asistentePendienteGuardarTrasAcuse = false;
+      $('dialogo-acuse-asistente').close();
+      if (guardarAhora) {
+        const validado = construirPayloadConfigAsistente();
+        if (!validado.error) {
+          await enviarGuardarConfigAsistente(validado.asistente);
+        } else {
+          mostrarAviso('aviso-config-asistente', validado.error, 'error');
+        }
+      } else {
+        $('btn-guardar-asistente').focus();
+      }
+    });
+
+    $('btn-cancelar-cerrar-asistente').addEventListener('click', () => {
+      estadoApp.asistenteConvPorCerrar = null;
+      $('dialogo-cerrar-asistente').close();
+    });
+    $('dialogo-cerrar-asistente').addEventListener('click', (ev) => {
+      if (ev.target === $('dialogo-cerrar-asistente')) {
+        estadoApp.asistenteConvPorCerrar = null;
+        $('dialogo-cerrar-asistente').close();
+      }
+    });
+    $('btn-confirmar-cerrar-asistente').addEventListener('click', confirmarCerrarConversacionAsistente);
+
+    $('form-asistente').addEventListener('submit', guardarConfigAsistente);
+    $('btn-descartar-asistente').addEventListener('click', async () => {
+      mostrarAviso('aviso-config-asistente', '');
+      if (estadoApp.configActual) {
+        rellenarConfigAsistente(estadoApp.configActual);
+      } else {
+        await cargarConfigAsistente();
+      }
+    });
 
     window.addEventListener('hashchange', () => {
       if (window.location.hash && window.location.hash.includes('codigo=')) {

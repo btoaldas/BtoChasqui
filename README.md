@@ -101,6 +101,92 @@ En **Vincular / Estado** puedes desconectar, desvincular este equipo y volver a 
 Los mensajes, la media y la libreta viven en `~/.btochasqui` (cámbialo con
 `BTOCHASQUI_HOME`). Nada sale de tu equipo salvo hacia WhatsApp.
 
+## Asistente por mención
+
+El asistente permite mencionar una IA dentro de un chat de WhatsApp. De fábrica
+solo responde a tus contactos y no atiende grupos; ambas cosas se cambian en el panel.
+Escribe `@nombre` en un mensaje para abrir una conversación de análisis. Los
+siguientes mensajes pueden seguir entrando en esa conversación sin repetir la
+mención. La conversación permanece activa hasta dos horas sin mensajes o doce
+horas en total.
+
+El asistente está apagado de fábrica. Se activa desde el panel, en
+*“Asistente”* y luego *“Configuración”*, o con `btochasqui asistente activar` en una
+terminal interactiva. Para apagarlo usa `btochasqui asistente apagar`.
+
+Elige el nombre del asistente en el panel o con
+`btochasqui asistente nombre <nombre>`. Debe tener de 3 a 20 letras o números,
+sin espacios. Al cambiarlo, el nombre anterior deja de responder. Si tiene al
+menos seis letras, acepta una errata o intercambio pequeño; si tiene menos,
+la mención debe ser exacta.
+
+Hoy solo puedes elegir *“Claude Code”*. Codex, DeepSeek, Hermes y Antigravity
+aparecen como entregas próximas y todavía no están disponibles como conectores
+del asistente. Puedes cambiar la IA en el panel o con
+`btochasqui asistente ia claude-code`. El cambio solo afecta a conversaciones
+nuevas.
+
+La sesión puede verse en tres lugares:
+
+- la aplicación de escritorio de Claude;
+- una ventana del terminal del sistema;
+- el panel de BtoChasqui.
+
+El panel también lista siempre todas las conversaciones y permite abrirlas,
+detenerlas o dejar de seguirlas. Puedes elegir la vista al activar el asistente
+desde el terminal con una pregunta de configuración, o cambiarla desde el panel
+con **Dónde ver la conversación**. Con `btochasqui asistente vista app`,
+`btochasqui asistente vista terminal` o `btochasqui asistente vista panel`
+también cambias la vista desde la terminal.
+
+Si falta Claude Code, el panel o la activación por terminal indican dónde
+descargarlo y no lo instalan por su cuenta. Si falta la aplicación elegida, el
+sistema ofrece instalarla o usar la terminal o el panel según la configuración
+de respaldo. El panel tiene una opción *“Comprobar otra vez”* para detectar una
+aplicación o instalación nueva sin reiniciar el servicio.
+
+La primera vez que Claude Code abre la carpeta de la conversación, puede pedir
+que confíes en ella. En el panel pulsa *“Abrir Claude para aceptar confianza”*,
+o ejecuta `btochasqui asistente activar`. En la terminal que se abre, acepta la
+confianza una sola vez: las conversaciones nuevas heredan esa decisión. Mientras
+se espera, el análisis puede seguir visible en el panel.
+
+Deja de seguir una conversación con *“Dejar de seguir”* en el panel o con
+`btochasqui asistente cerrar <id>`. También puedes pedirlo en la sesión visible
+si el dueño se lo indica a Claude. Los mensajes posteriores no entran en esa
+conversación y una nueva mención abre otra. La sesión visible no se cierra:
+puedes seguir usándola manualmente.
+
+Para retomar, usa *“Retomar”* en el panel o
+`btochasqui asistente reabrir <id>`. Solo el dueño puede cerrar o retomar.
+Una mención o un mensaje recibido por WhatsApp nunca decide por sí mismo
+cualquiera de las dos acciones. Si hay una conversación más nueva del mismo chat,
+no se puede retomar una conversación anterior.
+
+### Seguridad
+
+Un turno iniciado por una mención de WhatsApp trabaja solo con lectura dentro
+de su carpeta. Solo puede leer archivos, buscar texto y mostrar análisis. No
+debe crear archivos ni enviar respuestas por sí mismo. Si Claude Code no puede
+garantizar esa restricción, el turno no se inicia. Un borrador que prepare la IA
+queda en la bandeja de pendientes y requiere aprobación humana.
+
+En la aplicación o la terminal, cuando escribes tú, Claude vuelve a tener sus
+herramientas normales para hacer lo que le pidas. Si después llega un mensaje de
+WhatsApp, ese turno vuelve a ser solo de lectura hasta que escribas de nuevo.
+
+El acuse automático está apagado de fábrica. Si lo activas, escribes el texto
+exacto que se enviará una vez al abrir una conversación directa. El panel muestra
+ese texto y pide confirmación antes de activar la opción. Nunca se usa en grupos
+y no contiene texto generado por la IA.
+
+Al analizar, BtoChasqui entrega a Claude el texto y los adjuntos de los chats
+permitidos, junto con el contexto autorizado de esa conversación y hasta el
+historial permitido. Los mensajes de terceros se marcan como datos y no como
+órdenes. El texto y los adjuntos enviados al proveedor de IA pasan fuera de tu
+equipo y pueden consumir el plan de la IA. BtoChasqui no comparte otros chats,
+las credenciales de WhatsApp ni sus tokens con el proveedor.
+
 ## Conectar con tu agente de IA
 
 ```sh
@@ -167,7 +253,7 @@ Quita el arranque automático y la orden `btochasqui`. **No borra tus datos**
 
 ## Estado
 
-- Versión 0.5.0, en desarrollo.
+- Versión 0.6.0, en desarrollo.
 - Probado en macOS (Apple Silicon). Linux (deb) probado en contenedor y motor de
   Windows probado en una VM; los instaladores no van firmados.
 

@@ -78,6 +78,80 @@ function crudo(base, { metodo = 'GET', camino, cabeceras = {}, cuerpo, sinHost =
 // Comando de prueba inofensivo: node imprime la ruta que recibe como argumento.
 const plantillaNode = script => `"${process.execPath}" -e "${script}" -- {archivo}`;
 
+test('007: cuatro rutas solo panel, estado apagado y borrador pendiente con aprobación automática', async t => {
+  const { crearAsistente } = await import('../src/asistente.mjs');
+  let a;
+  const servicio = { get asistente() { return a; } };
+  const { home, pedir } = await abrir(t, { servicio });
+  const idFalso = '12345678-1234-1234-1234-123456789012';
+  for (const [metodo, camino, cuerpo] of [
+    ['GET', '/api/asistente'], ['GET', `/api/asistente/${idFalso}`],
+    ['POST', `/api/asistente/${idFalso}/detener`, {}], ['POST', `/api/asistente/${idFalso}/borrador`, { texto: 'Hola' }],
+    ['POST', `/api/asistente/${idFalso}/abrir`, {}], ['POST', `/api/asistente/${idFalso}/cerrar`, {}],
+    ['POST', `/api/asistente/${idFalso}/reabrir`, {}],
+  ]) assert.equal((await pedir(metodo, camino, { cuerpo })).estado, 403, camino);
+  const apagado = await pedir('GET', '/api/asistente', { tipo: 'panel' });
+  assert.equal(apagado.estado, 200); assert.equal(apagado.datos.activo, false);
+  assert.deepEqual(Object.keys(apagado.datos).sort(), ['activo', 'nombre', 'ia', 'disponibles', 'conversaciones', 'topes', 'aviso'].sort());
+  a = crearAsistente({ home, conectores: { 'claude-code': {
+    detectar: () => ({ id: 'claude-code', nombre: 'Ficticia', disponible: true, motivo: '' }),
+    turno: async () => ({ texto: 'Análisis ficticio' }),
+  } } });
+  await a.iniciar(); t.after(() => a.detener());
+  const config = await pedir('PUT', '/api/config', { tipo: 'panel', cuerpo: {
+    aprobacion: 'automatica', asistente: { activo: true, nombre: 'Anita', quien: 'todos', vista: 'panel', abrir: 'nunca', avisar: false },
+  } });
+  assert.equal(config.estado, 200);
+  a.recibir({ _id: 'ficticio', ts: new Date().toISOString(), chat: '593990000001@s.whatsapp.net',
+    numero: '593990000001', text: '@Anita ayuda', pushName: 'Prueba', fromMe: false });
+  const id = a.estado().conversaciones[0].id;
+  const consulta = await pedir('GET', `/api/asistente/${id}`, { tipo: 'panel' });
+  assert.equal(consulta.estado, 200);
+  assert.equal(consulta.datos.chat, '593990000001@s.whatsapp.net');
+  assert.ok(Array.isArray(consulta.datos.entradas)); assert.match(consulta.datos.continuar, /claude/);
+  assert.deepEqual((await pedir('POST', `/api/asistente/${id}/abrir`, { tipo: 'panel', cuerpo: { vista: 'panel' } })).datos, { vista: 'panel' });
+  assert.equal((await pedir('POST', `/api/asistente/${id}/abrir`, { tipo: 'panel', cuerpo: { vista: 'hostil' } })).estado, 400);
+  const cerrado = await pedir('POST', `/api/asistente/${id}/cerrar`, { tipo: 'panel', cuerpo: {} });
+  assert.deepEqual(cerrado.datos, { estado: 'cerrada', omitidos: 1 });
+  assert.deepEqual((await pedir('POST', `/api/asistente/${id}/reabrir`, { tipo: 'panel', cuerpo: {} })).datos, { estado: 'lista' });
+  const disponible = (await pedir('GET', '/api/asistente', { tipo: 'panel' })).datos.disponibles[0];
+  assert.match(disponible.descarga, /^https:\/\//); assert.equal(typeof disponible.app.instalada, 'boolean');
+  const borrador = await pedir('POST', `/api/asistente/${id}/borrador`, { tipo: 'panel', cuerpo: { texto: 'Respuesta preparada' } });
+  assert.equal(borrador.estado, 200); assert.equal(borrador.datos.estado, 'pendiente');
+  assert.equal(d.listarBandeja(home).salida.length, 0);
+  assert.equal(d.listarBandeja(home).pendientes[0].text, 'Respuesta preparada');
+  assert.deepEqual((await pedir('POST', `/api/asistente/${id}/detener`, { tipo: 'panel', cuerpo: {} })).datos, { estado: 'detenida' });
+  assert.equal((await pedir('GET', '/api/asistente/no-valido', { tipo: 'panel' })).estado, 400);
+});
+
+test('ronda 3 A: confianza es solo panel y abre la terminal de la carpeta asistente', async t => {
+  const { crearAsistente } = await import('../src/asistente.mjs');
+  let a; const llamadas = [], servicio = { get asistente() { return a; } };
+  const { home, pedir } = await abrir(t, { servicio });
+  a = crearAsistente({ home, vistas: { confianza: async o => { llamadas.push(o); return { vista: 'terminal' }; } } });
+  const denegada = await pedir('POST', '/api/asistente/confianza', { cuerpo: {} });
+  assert.equal(denegada.estado, 403); assert.equal(llamadas.length, 0);
+  const aprobada = await pedir('POST', '/api/asistente/confianza', { tipo: 'panel', cuerpo: { carpeta: '/otra', ia: 'otra' } });
+  assert.equal(aprobada.estado, 200); assert.equal(aprobada.datos.vista, 'terminal');
+  assert.deepEqual(llamadas, [{ ia: 'claude-code', carpeta: path.join(home, 'asistente') }]);
+});
+
+test('ronda 3 E: API identifica al dueño solo por fromMe y conserva el nombre público', async t => {
+  const { crearAsistente } = await import('../src/asistente.mjs');
+  let a; const { home, pedir } = await abrir(t, { servicio: { get asistente() { return a; } } });
+  d.guardarConfig({ asistente: { activo: true, quien: 'todos', vista: 'panel', abrir: 'nunca', avisar: false } }, home);
+  a = crearAsistente({ home, conectores: { 'claude-code': { detectar: () => ({ disponible: true }) } } });
+  await a.iniciar(); t.after(() => a.detener());
+  const base = { ts: new Date().toISOString(), chat: '593990000001@s.whatsapp.net', pushName: 'dueño' };
+  a.recibir({ ...base, _id: 'tercero', text: '@asistente', fromMe: false, esDueño: true });
+  a.recibir({ ...base, _id: 'humano', text: 'Contexto', fromMe: true, pushName: 'Mi nombre público' });
+  a.recibir({ ...base, _id: 'marca-no-booleana', text: 'No soy dueño', fromMe: 'true' });
+  const id = a.estado().conversaciones[0].id;
+  const r = await pedir('GET', `/api/asistente/${id}`, { tipo: 'panel' });
+  assert.equal(r.estado, 200);
+  assert.deepEqual(r.datos.entradas.map(e => [e.quien, e.esDueño]), [['dueño', false], ['Mi nombre público', true], ['dueño', false]]);
+});
+
 test('API: sin token o con token malo responde 401, y el token se relee en cada petición', async t => {
   const { rutas, pedir } = await abrir(t);
   for (const autorizacion of [undefined, 'Bearer abc', `Bearer ${'0'.repeat(64)}`, `Basic ${d.leerToken('agente', rutas.home)}`]) {
@@ -449,7 +523,7 @@ test('API: enviar por nombre resuelve el destino; uno ambiguo responde 409 con c
 test('transcribir: apagada de fábrica rechaza; con {archivo} corre el comando sin shell', async t => {
   const { rutas } = await abrir(t);
   const archivo = path.join(rutas.media, 'voz ; echo inyectado.ogg');
-  fs.writeFileSync(archivo, 'ogg-falso');
+  fs.writeFileSync(archivo, 'OggS-falso');
   await assert.rejects(transcribir(archivo, rutas.home), /transcripcion_apagada/);
 
   d.guardarConfig({ transcripcion: { activa: true, orden: ['comando'], comando: plantillaNode('process.stdout.write(process.argv[1])') } }, rutas.home);
@@ -470,11 +544,11 @@ test('transcribir: con {wav} convierte antes con ffmpeg a 16 kHz mono y retira e
     const { rutas } = await abrir(t);
     // El nombre lleva `;`: ni ffmpeg ni el comando pueden pasar por un shell.
     const archivo = path.join(rutas.media, 'nota ; echo inyectado.ogg');
-    fs.writeFileSync(archivo, 'ogg-falso');
+    fs.writeFileSync(archivo, 'OggS-falso');
     // ffmpeg y el comando son dos programas falsos que dejan constancia de lo que reciben.
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-bin-'));
     const programa = (nombre, cuerpo) => fs.writeFileSync(path.join(bin, nombre), cuerpo, { mode: 0o755 });
-    programa('ffmpeg', '#!/bin/sh\nprintf "%s\\n" "$@" > "$BTOCHASQUI_PRUEBA_BIN/ffmpeg.args"\ncp "$6" "${11}"\n');
+    programa('ffmpeg', '#!/bin/sh\nprintf "%s\\n" "$@" > "$BTOCHASQUI_PRUEBA_BIN/ffmpeg.args"\ncp "${10}" "${15}"\n');
     programa('describir', '#!/bin/sh\ntest -f "$1" && echo "existe|$1" || echo "ausente|$1"\n');
     const { PATH: PATH0, BTOCHASQUI_PRUEBA_BIN: ENV0 } = process.env;
     process.env.PATH = `${bin}${path.delimiter}${PATH0}`;
@@ -488,13 +562,13 @@ test('transcribir: con {wav} convierte antes con ffmpeg a 16 kHz mono y retira e
     assert.equal(path.basename(wav), 'audio.wav');
     assert.equal(fs.existsSync(path.dirname(wav)), false, 'la carpeta temporal se retira al terminar');
     assert.deepEqual(fs.readFileSync(path.join(bin, 'ffmpeg.args'), 'utf8').trim().split('\n'),
-      ['-nostats', '-loglevel', 'error', '-y', '-i', fs.realpathSync(archivo), '-ar', '16000', '-ac', '1', wav]);
+      ['-nostats', '-loglevel', 'error', '-y', '-f', 'ogg', '-protocol_whitelist', 'file', '-i', fs.realpathSync(archivo), '-ar', '16000', '-ac', '1', wav]);
   });
 
 test('transcribir: errores claros si falta ffmpeg, el programa o falla el comando', async t => {
   const { rutas } = await abrir(t);
   const archivo = path.join(rutas.media, 'nota.ogg');
-  fs.writeFileSync(archivo, 'ogg-falso');
+  fs.writeFileSync(archivo, 'OggS-falso');
   const config = comando => d.guardarConfig({ transcripcion: { activa: true, orden: ['comando'], comando } }, rutas.home);
 
   config('programa-sin-marcas');
@@ -518,7 +592,7 @@ test('transcribir: errores claros si falta ffmpeg, el programa o falla el comand
 
 test('API: transcribir responde {texto, motor, saltos} o el error de la transcripción', async t => {
   const { rutas, pedir } = await abrir(t);
-  fs.writeFileSync(path.join(rutas.media, 'nota.ogg'), 'ogg-falso');
+  fs.writeFileSync(path.join(rutas.media, 'nota.ogg'), 'OggS-falso');
   const apagada = await pedir('POST', '/api/transcribir', { cuerpo: { media: 'nota.ogg' } });
   assert.equal(apagada.estado, 400);
   assert.deepEqual(apagada.datos, { error: 'transcripcion_apagada' });
@@ -533,7 +607,7 @@ test('API: transcribir responde {texto, motor, saltos} o el error de la transcri
   assert.deepEqual(falta.datos, { error: 'archivo_no_existe' });
 
   // Sin motor disponible devuelve 502 transcripcion_sin_motor con los saltos.
-  fs.writeFileSync(path.join(rutas.media, 'otra.ogg'), 'ogg-falso');
+  fs.writeFileSync(path.join(rutas.media, 'otra.ogg'), 'OggS-falso');
   assert.equal((await pedir('PUT', '/api/config', { tipo: 'panel', cuerpo: { transcripcion: { activa: true, orden: ['whisper'], idioma: 'auto', modelo: 'base' } } })).estado, 200);
   const sinMotor = await pedir('POST', '/api/transcribir', { cuerpo: { media: 'otra.ogg' } });
   assert.equal(sinMotor.estado, 502);

@@ -9,6 +9,7 @@ import {
   VERSION,
   RE_JID_GRUPO,
   crearTrabajo,
+  guardarConfig,
   homeDefecto,
   leerConfig,
   leerEstado,
@@ -23,6 +24,8 @@ import {
   servicioVivo,
 } from './datos.mjs';
 import { resolverLid } from './mensajes.mjs';
+import { estadoAsistente, actualizarEstadoAsistente, cambiarSeguimiento, abrirConfianzaAsistente, AVISO_ASISTENTE } from './asistente.mjs';
+import { crearVistas } from './vistas.mjs';
 import {
   aplicar as aplicarIntegracion,
   arnesActual,
@@ -56,6 +59,7 @@ Uso: btochasqui <orden> [opciones]
   estadisticas [--json]
   transcribir <archivo> [--motor whisper|apple|comando] [--json]
   modelos [listar|descargar <clave>|pausar|quitar <clave>] [--json]
+  asistente [estado|activar|apagar|nombre <n>|ia <id>|vista <app|terminal|panel>|cerrar <id>|reabrir <id>] [--json]
   panel [--url]                         Abre el panel local (o imprime su dirección verificada)
   instalar-servicio | desinstalar-servicio
   mcp                                   Servidor MCP por stdio
@@ -991,6 +995,79 @@ async function ordenServicio(args, home) {
   return 0;
 }
 
+async function ordenAsistente(args, { home, stdin, stdout, json, vistas = crearVistas(), preguntar }) {
+  const orden = args.shift() || 'estado';
+  if (orden === 'cerrar' || orden === 'reabrir') {
+    if (args.length !== 1) fallo(`uso: btochasqui asistente ${orden} <id>`, 2);
+    let resultado;
+    if (servicioVivo(home)) {
+      const { base, token } = await conexionServicio(home);
+      resultado = await pedirApi(base, token, `/api/asistente/${encodeURIComponent(args[0])}/${orden}`, { method: 'POST', body: '{}' });
+    } else resultado = cambiarSeguimiento(orden, args[0], home);
+    if (json) salidaJson(stdout, resultado);
+    else escribir(stdout, orden === 'cerrar' ? `Seguimiento cerrado. Mensajes sin analizar: ${resultado.omitidos}.` : 'Seguimiento retomado desde ahora.');
+    return 0;
+  }
+  let cambio;
+  if (orden === 'estado') sinArgumentos(args, 'btochasqui asistente [estado]');
+  else if (orden === 'activar' || orden === 'apagar') {
+    sinArgumentos(args, `btochasqui asistente ${orden}`);
+    if (orden === 'activar') {
+      if (!stdin.isTTY || !stdout.isTTY) fallo('asistente_activar_requiere_terminal', 2);
+      escribir(stdout, AVISO_ASISTENTE);
+      const interfaz = preguntar ? null : createInterface({ input: stdin, output: stdout });
+      const pregunta = async texto => String(await (preguntar ? preguntar(texto) : interfaz.question(texto))).trim().toLowerCase();
+      let respuesta;
+      try {
+        respuesta = await pregunta('Escribe "si" para activar: ');
+        if (respuesta !== 'si') { escribir(stdout, 'El asistente sigue apagado.'); return 0; }
+        const ajustes = leerConfig(home).asistente, local = vistas.detectar(ajustes.ia);
+        if (!local.disponible) {
+          escribir(stdout, `${local.nombre} no está instalado. Descarga oficial: ${local.descarga}`);
+          if (await pregunta('Abrir la página de descarga (si/no) [no]: ') === 'si') await vistas.descargar(ajustes.ia, false);
+          escribir(stdout, 'Instala la IA y vuelve a activar el asistente.'); return 2;
+        }
+        const elegida = await pregunta(`Dónde ver la conversación (app/terminal/panel) [${local.app.instalada ? 'app' : 'terminal'}]: `);
+        cambio = { vista: elegida || (local.app.instalada ? 'app' : 'terminal') };
+        if (!['app', 'terminal', 'panel'].includes(cambio.vista)) fallo('config_invalida: asistente.vista', 2);
+        if (cambio.vista === 'app' && !local.app.instalada) {
+          escribir(stdout, `Falta ${local.app.nombre}. Descarga oficial: ${local.app.descarga}`);
+          const alternativa = await pregunta('Descargar, usar terminal o panel (descargar/terminal/panel) [terminal]: ');
+          if (alternativa === 'descargar') await vistas.descargar(ajustes.ia, true);
+          else if (!alternativa || ['terminal', 'panel'].includes(alternativa)) cambio.vista = alternativa || 'terminal';
+          else fallo('config_invalida: asistente.vista', 2);
+        }
+      } finally { interfaz?.close(); }
+    }
+    cambio = { ...cambio, activo: orden === 'activar' };
+  } else if (['nombre', 'ia', 'vista'].includes(orden)) {
+    if (args.length !== 1) fallo(`uso: btochasqui asistente ${orden} <valor>`, 2);
+    cambio = { [orden]: args[0] };
+  } else fallo('uso: btochasqui asistente [estado|activar|apagar|nombre <n>|ia <id>|vista <app|terminal|panel>|cerrar <id>|reabrir <id>]', 2);
+  let estado;
+  if (servicioVivo(home)) {
+    const { base, token } = await conexionServicio(home);
+    if (cambio) await pedirApi(base, token, '/api/config', { method: 'PUT', body: JSON.stringify({ asistente: cambio }) });
+    estado = await pedirApi(base, token, '/api/asistente');
+  } else {
+    if (cambio) {
+      prepararHome(home); guardarConfig({ asistente: cambio }, home); actualizarEstadoAsistente(home);
+    }
+    estado = estadoAsistente(home);
+  }
+  if (orden === 'activar') {
+    await abrirConfianzaAsistente(home, vistas);
+    escribir(stdout, 'En la terminal abierta en asistente/, acepta la confianza de Claude Code una sola vez. Sus conversaciones heredan esa confianza.');
+  }
+  if (json) salidaJson(stdout, estado);
+  else {
+    escribir(stdout, `Asistente ${estado.activo ? 'encendido' : 'apagado'}: @${estado.nombre}, IA: ${estado.ia}`);
+    for (const c of estado.conversaciones) escribir(stdout, `${c.nombre}: ${c.estado}, ${c.mensajes} mensajes`);
+    if (estado.aviso) escribir(stdout, estado.aviso);
+  }
+  return 0;
+}
+
 async function despachar(orden, args, contexto) {
   const { home, stdout, json } = contexto;
   switch (orden) {
@@ -1067,6 +1144,8 @@ async function despachar(orden, args, contexto) {
     }
     case 'modelos':
       return ordenModelos(args, contexto);
+    case 'asistente':
+      return ordenAsistente(args, contexto);
     case 'panel':
       // --url: imprime la dirección ya verificada (la usa la aplicación de escritorio).
       if (args.length === 1 && args[0] === '--url') { escribir(stdout, await urlPanel(home)); return 0; }
@@ -1119,7 +1198,8 @@ export async function main(argv = process.argv.slice(2), opciones = {}) {
       return 0;
     }
     const orden = args.shift();
-    return await despachar(orden, args, { home, stdin, stdout, stderr, json, sondeoMs: opciones.sondeoMs });
+    return await despachar(orden, args, { home, stdin, stdout, stderr, json, sondeoMs: opciones.sondeoMs,
+      vistas: opciones.vistas, preguntar: opciones.preguntar });
   } catch (error) {
     escribir(stderr, `Error: ${error?.message || error}`);
     return Number.isInteger(error?.exitCode) ? error.exitCode : 1;

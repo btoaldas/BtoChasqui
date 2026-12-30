@@ -92,6 +92,14 @@
           <span id="badge-pendientes" class="badge-contador" hidden>0</span>
         </button>
 
+        <button type="button" class="nav-item" data-vista="asistente">
+          <svg class="nav-icono" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>
+          </svg>
+          <span>Asistente</span>
+        </button>
+
         <button type="button" class="nav-item" data-vista="contactos">
           <svg class="nav-icono" viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="9" cy="8" r="4"/>
@@ -845,6 +853,277 @@
           </div>
         </section>
       </section>
+
+      <!-- 8. ASISTENTE -->
+      <section id="vista-asistente" class="vista" aria-labelledby="titulo-asistente" hidden>
+        <header class="vista-cabecera">
+          <div>
+            <div class="asistente-titulo-fila">
+              <h1 id="titulo-asistente">Asistente</h1>
+              <span id="asistente-estado-insignia" class="etiqueta" role="status" aria-live="polite">Comprobando…</span>
+            </div>
+            <p class="vista-descripcion">Conversaciones iniciadas cuando mencionan a tu asistente en WhatsApp, siempre bajo tu control.</p>
+          </div>
+          <div class="acciones-fila">
+            <a href="#asistente-config-seccion" id="btn-ir-config-asistente" class="btn btn-secundario">Configuración</a>
+            <button id="btn-refrescar-asistente" type="button" class="btn btn-secundario">Actualizar</button>
+          </div>
+        </header>
+
+        <div id="aviso-asistente" class="aviso" role="status" aria-live="polite" hidden></div>
+        <div id="aviso-motor-asistente" class="aviso aviso-alerta" role="status" aria-live="polite" hidden></div>
+        <button id="btn-asistente-confianza" type="button" class="btn btn-secundario" hidden>Abrir Claude para aceptar confianza</button>
+
+        <!-- Avisos cuando falta la IA o la aplicación elegida -->
+        <div id="asistente-alertas-instalacion" class="asistente-alertas-instalacion" aria-live="polite" hidden></div>
+
+        <!-- Maestro-detalle de conversaciones del asistente -->
+        <section class="asistente-seccion-conv" aria-labelledby="asistente-conv-titulo">
+          <div class="asistente-resumen-barra">
+            <h2 id="asistente-conv-titulo">Conversaciones</h2>
+            <span id="asistente-topes-resumen" class="texto-tenue" aria-live="polite"></span>
+          </div>
+
+          <div id="asistente-layout" class="asistente-layout">
+            <div class="asistente-columna-lista">
+              <div id="asistente-lista-estado" class="asistente-lista-estado" role="status" aria-live="polite">
+                Cargando conversaciones…
+              </div>
+              <div id="asistente-lista-conv" class="asistente-lista-conv" role="list" aria-label="Conversaciones del asistente" hidden></div>
+            </div>
+
+            <div class="asistente-columna-detalle">
+              <div id="asistente-detalle-vacio" class="estado-vacio">
+                <p class="dato-fuerte">Selecciona una conversación</p>
+                <p class="texto-secundario">Elige una conversación de la lista para revisar los mensajes recibidos, el análisis de la IA y sus borradores sugeridos.</p>
+              </div>
+
+              <div id="asistente-detalle-activo" class="asistente-detalle-activo" hidden>
+                <header class="asistente-detalle-cabecera">
+                  <div class="asistente-detalle-izq">
+                    <button id="btn-volver-asistente-lista" type="button" class="btn btn-peq btn-secundario btn-solo-movil">← Conversaciones</button>
+                    <span id="asistente-detalle-avatar" class="chat-avatar" aria-hidden="true"></span>
+                    <div class="hilo-cabecera-datos">
+                      <div class="asistente-detalle-titulo-fila">
+                        <h3 id="asistente-detalle-titulo" class="hilo-titulo">-</h3>
+                        <span id="asistente-detalle-estado" class="etiqueta">-</span>
+                      </div>
+                      <p id="asistente-detalle-meta" class="texto-tenue"></p>
+                    </div>
+                  </div>
+                  <div class="acciones-fila asistente-detalle-acciones">
+                    <button id="btn-asistente-abrir" type="button" class="btn btn-peq btn-secundario">Abrir</button>
+                    <button id="btn-asistente-detener" type="button" class="btn btn-peq btn-secundario">Detener</button>
+                    <button id="btn-asistente-seguimiento" type="button" class="btn btn-peq btn-peligro">Dejar de seguir</button>
+                  </div>
+                </header>
+
+                <div id="aviso-detalle-asistente" class="aviso asistente-detalle-aviso" role="status" aria-live="polite" hidden></div>
+
+                <div id="asistente-continuar-wrap" class="asistente-continuar-wrap" hidden>
+                  <div class="asistente-continuar-texto">
+                    <span class="texto-tenue">Continuar en terminal</span>
+                    <pre class="bloque-codigo"><code id="asistente-continuar-cmd"></code></pre>
+                  </div>
+                  <button id="btn-copiar-continuar" type="button" class="btn btn-peq btn-secundario">Copiar</button>
+                </div>
+
+                <div id="asistente-detalle-cargando" class="asistente-lista-estado" role="status" aria-live="polite" hidden>
+                  Cargando detalle de la conversación…
+                </div>
+
+                <div id="asistente-detalle-entradas" class="asistente-detalle-entradas" role="log" aria-live="off" aria-label="Historial cronológico de la conversación"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Configuración del asistente -->
+        <section id="asistente-config-seccion" class="tarjeta" aria-labelledby="asistente-config-titulo" tabindex="-1">
+          <div class="tarjeta-cabecera">
+            <div>
+              <h2 id="asistente-config-titulo">Configuración del asistente</h2>
+              <p class="texto-secundario">Elige cómo responde a las menciones, con qué IA trabaja y dónde quieres ver cada sesión.</p>
+            </div>
+          </div>
+
+          <div id="aviso-config-asistente" class="aviso" role="status" aria-live="polite" hidden></div>
+
+          <form id="form-asistente" class="formulario-ajustes" novalidate>
+            <div class="asistente-interruptor-principal">
+              <div class="campo-check">
+                <input id="ast-cfg-activo" name="activo" type="checkbox">
+                <div>
+                  <label for="ast-cfg-activo">Activar asistente por mención</label>
+                  <p class="campo-ayuda">Apagado de fábrica. Al activarlo, los chats permitidos que escriban la mención abrirán una sesión de análisis en solo lectura.</p>
+                </div>
+              </div>
+            </div>
+
+            <div class="grid-campos">
+              <div class="campo-bloque">
+                <div class="asistente-etiqueta-fila">
+                  <label for="ast-cfg-nombre">Nombre del asistente</label>
+                  <span id="ast-nombre-previa" class="etiqueta asistente-mencion-previa" aria-live="polite">@asistente</span>
+                </div>
+                <input id="ast-cfg-nombre" name="nombre" type="text" class="campo" minlength="3" maxlength="20" required autocomplete="off" placeholder="Ej.: Claudia">
+                <p class="campo-ayuda">De 3 a 20 letras o números, sin espacios. En WhatsApp lo llamarán escribiendo <strong id="ast-nombre-ayuda">@asistente</strong>.</p>
+              </div>
+
+              <div class="campo-bloque">
+                <label for="ast-cfg-modelo">Modelo (opcional)</label>
+                <input id="ast-cfg-modelo" name="modelo" type="text" class="campo campo-mono" maxlength="80" autocomplete="off" placeholder="Por defecto de la IA">
+                <p class="campo-ayuda">Déjalo vacío para usar el modelo predeterminado de la IA elegida.</p>
+              </div>
+            </div>
+
+            <fieldset class="grupo-campo asistente-bloque-separado">
+              <legend>Inteligencia artificial</legend>
+              <p class="campo-ayuda">El cambio se aplica a las conversaciones nuevas; las abiertas terminan con la IA que las empezó.</p>
+              <div id="ast-ia-lista" class="radios-tarjetas asistente-ia-lista" aria-live="polite">
+                <p class="texto-tenue">Comprobando herramientas instaladas…</p>
+              </div>
+            </fieldset>
+
+            <fieldset class="grupo-campo asistente-bloque-separado">
+              <legend>Quién puede llamar al asistente</legend>
+              <div class="radios-tarjetas radios-tres">
+                <label class="radio-opcion">
+                  <input type="radio" name="ast-quien" value="contactos" checked>
+                  <div>
+                    <strong>Solo contactos</strong>
+                    <span class="texto-secundario">Únicamente personas registradas en tu libreta local.</span>
+                  </div>
+                </label>
+                <label class="radio-opcion">
+                  <input type="radio" name="ast-quien" value="todos">
+                  <div>
+                    <strong>Todos los chats directos</strong>
+                    <span class="texto-secundario">Cualquier persona que te escriba por mensaje directo.</span>
+                  </div>
+                </label>
+                <label class="radio-opcion">
+                  <input type="radio" name="ast-quien" value="lista">
+                  <div>
+                    <strong>Lista de números</strong>
+                    <span class="texto-secundario">Solo los números autorizados que anotes abajo.</span>
+                  </div>
+                </label>
+              </div>
+
+              <div id="ast-bloque-lista" class="campo-bloque" hidden>
+                <label for="ast-cfg-lista">Números autorizados (con código de país)</label>
+                <textarea id="ast-cfg-lista" name="lista" class="campo campo-mono" rows="4" placeholder="Ej.: +593991234567&#10;+593987654321"></textarea>
+                <p class="campo-ayuda">Uno por línea o separados por comas, hasta 200 números (6 a 15 dígitos cada uno, con código de país).</p>
+              </div>
+
+              <div class="campo-check">
+                <input id="ast-cfg-grupos" name="grupos" type="checkbox">
+                <div>
+                  <label for="ast-cfg-grupos">Permitir menciones en grupos</label>
+                  <p class="campo-ayuda">Apagado de fábrica. En los grupos nunca se envía acuse automático.</p>
+                </div>
+              </div>
+            </fieldset>
+
+            <fieldset class="grupo-campo asistente-bloque-separado">
+              <legend>Dónde y cuándo ver la sesión</legend>
+              <div class="grid-campos">
+                <div class="campo-bloque">
+                  <label for="ast-cfg-vista">Dónde ver la conversación</label>
+                  <select id="ast-cfg-vista" name="vista" class="campo">
+                    <option value="app">Aplicación de escritorio de la IA</option>
+                    <option value="terminal">Ventana de terminal del sistema</option>
+                    <option value="panel">En este panel web</option>
+                  </select>
+                  <p class="campo-ayuda">El panel siempre lista todas las conversaciones, elijas lo que elijas.</p>
+                </div>
+
+                <div class="campo-bloque">
+                  <label for="ast-cfg-sifalta">Qué usar si falta la vista elegida</label>
+                  <select id="ast-cfg-sifalta" name="siFalta" class="campo">
+                    <option value="terminal">Usar la terminal</option>
+                    <option value="panel">Ver en este panel</option>
+                  </select>
+                  <p class="campo-ayuda">Respaldo automático para que ningún mensaje se quede sin analizar.</p>
+                </div>
+              </div>
+
+              <div class="grid-campos">
+                <div class="campo-bloque">
+                  <label for="ast-cfg-abrir">Cuándo abrir la ventana automáticamente</label>
+                  <select id="ast-cfg-abrir" name="abrir" class="campo">
+                    <option value="sin_teclear">Al dejar de teclear (tras 30 s sin teclado)</option>
+                    <option value="siempre">Siempre de inmediato</option>
+                    <option value="nunca">Nunca abrir sola (solo avisar)</option>
+                  </select>
+                  <p class="campo-ayuda">Si el sistema no permite medir el teclado, solo muestra el aviso.</p>
+                </div>
+
+                <div class="campo-bloque asistente-check-alineado">
+                  <div class="campo-check">
+                    <input id="ast-cfg-avisar" name="avisar" type="checkbox" checked>
+                    <div>
+                      <label for="ast-cfg-avisar">Mostrar notificación del sistema</label>
+                      <p class="campo-ayuda">Avisa en tu equipo cuando se abre o actualiza una conversación del asistente.</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </fieldset>
+
+            <fieldset class="grupo-campo asistente-bloque-separado">
+              <legend>Acuse automático (opcional)</legend>
+              <div class="campo-check">
+                <input id="ast-cfg-acuse-activo" name="acuseActivo" type="checkbox">
+                <div>
+                  <label for="ast-cfg-acuse-activo">Enviar acuse fijo al iniciar una conversación</label>
+                  <p class="campo-ayuda">Apagado de fábrica. Se envía una sola vez por conversación directa, sin intervención de la IA y nunca en grupos.</p>
+                </div>
+              </div>
+
+              <div class="campo-bloque">
+                <div class="asistente-etiqueta-fila">
+                  <label for="ast-cfg-acuse-texto">Texto exacto del acuse</label>
+                  <span id="ast-acuse-contador" class="texto-tenue">0 / 500</span>
+                </div>
+                <textarea id="ast-cfg-acuse-texto" name="acuseTexto" class="campo" rows="2" maxlength="500" placeholder="Ej.: Recibí tu mensaje, enseguida lo reviso."></textarea>
+                <p class="campo-ayuda">Máximo 500 caracteres. Es obligatorio si activas el acuse.</p>
+              </div>
+
+              <div id="ast-acuse-alerta" class="aviso aviso-alerta" role="status" aria-live="polite" hidden>
+                <strong>Salida sin aprobación por mensaje:</strong> este texto exacto se enviará automáticamente por tu WhatsApp al abrirse cada conversación individual (nunca en grupos):
+                <div id="ast-acuse-previa" class="trabajo-texto-caja asistente-acuse-previa"></div>
+              </div>
+            </fieldset>
+
+            <fieldset class="grupo-campo asistente-bloque-separado">
+              <legend>Topes por hora</legend>
+              <div class="grid-campos">
+                <div class="campo-bloque">
+                  <label for="ast-cfg-tope-conv">Conversaciones nuevas por hora</label>
+                  <input id="ast-cfg-tope-conv" name="conversacionesHora" type="number" class="campo" min="1" max="200" step="1" value="12" required>
+                  <p class="campo-ayuda">De 1 a 200. Recomendado de fábrica: 12.</p>
+                </div>
+
+                <div class="campo-bloque">
+                  <label for="ast-cfg-tope-turnos">Turnos de análisis por hora</label>
+                  <input id="ast-cfg-tope-turnos" name="turnosHora" type="number" class="campo" min="1" max="200" step="1" value="30" required>
+                  <p class="campo-ayuda">De 1 a 200. Recomendado de fábrica: 30.</p>
+                </div>
+              </div>
+            </fieldset>
+
+            <div class="ajustes-pie">
+              <span class="texto-tenue">Los borradores de respuesta del asistente siempre requieren tu aprobación en la Bandeja.</span>
+              <div class="acciones-fila">
+                <button id="btn-descartar-asistente" type="button" class="btn btn-secundario">Descartar cambios</button>
+                <button id="btn-guardar-asistente" type="submit" class="btn btn-primario">Guardar configuración</button>
+              </div>
+            </div>
+          </form>
+        </section>
+      </section>
     </main>
   </div>
 
@@ -949,6 +1228,61 @@
         <button id="btn-confirmar-desvincular" type="submit" class="btn btn-peligro" disabled>Desvincular este equipo</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Modal confirmación para activar el asistente (RF-01) -->
+  <dialog id="dialogo-activar-asistente" class="dialogo" aria-labelledby="dialogo-activar-asistente-titulo">
+    <div class="dialogo-cuerpo">
+      <h2 id="dialogo-activar-asistente-titulo">Activar asistente por mención</h2>
+      <div class="aviso aviso-alerta">
+        <p id="dialogo-activar-asistente-texto">
+          El texto y los adjuntos de los chats donde mencionen al asistente irán al proveedor de la IA elegida y consumirán tu plan.
+        </p>
+      </div>
+      <p class="texto-secundario">
+        El turno automático trabaja en solo lectura y nunca responde solo: cualquier borrador irá a tu Bandeja pendiente de aprobación.
+      </p>
+      <div class="dialogo-acciones">
+        <button id="btn-cancelar-activar-asistente" type="button" class="btn btn-secundario">Cancelar</button>
+        <button id="btn-confirmar-activar-asistente" type="button" class="btn btn-primario">Entendido, activar</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal confirmación para activar acuse automático sin aprobación por mensaje (RF-07) -->
+  <dialog id="dialogo-acuse-asistente" class="dialogo" aria-labelledby="dialogo-acuse-asistente-titulo">
+    <div class="dialogo-cuerpo">
+      <h2 id="dialogo-acuse-asistente-titulo">Confirmar acuse automático</h2>
+      <div class="aviso aviso-alerta">
+        <p>
+          Este mensaje es la única salida que se enviará automáticamente por tu WhatsApp <strong>sin aprobación por mensaje</strong> (una vez al abrirse cada conversación directa y nunca en grupos).
+        </p>
+      </div>
+      <div id="dialogo-acuse-texto-wrap" class="dialogo-resumen">
+        <div>
+          <dt>Texto exacto que se enviará</dt>
+          <dd id="dialogo-acuse-texto-exacto" class="pre-wrap"></dd>
+        </div>
+      </div>
+      <div class="dialogo-acciones">
+        <button id="btn-cancelar-acuse-asistente" type="button" class="btn btn-secundario">Cancelar</button>
+        <button id="btn-confirmar-acuse-asistente" type="button" class="btn btn-primario">Confirmar acuse</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal confirmación breve para dejar de seguir una conversación (RF-10) -->
+  <dialog id="dialogo-cerrar-asistente" class="dialogo" aria-labelledby="dialogo-cerrar-asistente-titulo">
+    <div class="dialogo-cuerpo">
+      <h2 id="dialogo-cerrar-asistente-titulo">Dejar de seguir conversación</h2>
+      <p id="dialogo-cerrar-asistente-texto" class="texto-secundario">
+        Los mensajes que lleguen después en este chat no entrarán en esta conversación; otra mención abrirá una nueva. Si tienes la sesión visible abierta, podrás seguir trabajando en ella.
+      </p>
+      <div class="dialogo-acciones">
+        <button id="btn-cancelar-cerrar-asistente" type="button" class="btn btn-secundario">Cancelar</button>
+        <button id="btn-confirmar-cerrar-asistente" type="button" class="btn btn-peligro">Dejar de seguir</button>
+      </div>
+    </div>
   </dialog>
 
   <!-- Toast de notificaciones -->

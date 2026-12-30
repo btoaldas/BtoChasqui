@@ -4,13 +4,13 @@ import path from 'node:path';
 
 // WhatsApp envuelve el contenido en estas claves; se desenvuelven antes de decidir el tipo.
 const ENVOLTORIOS = ['ephemeralMessage', 'viewOnceMessage', 'viewOnceMessageV2',
-  'viewOnceMessageV2Extension', 'documentWithCaptionMessage'];
+  'viewOnceMessageV2Extension', 'documentWithCaptionMessage', 'associatedChildMessage'];
 // Claves de servicio que viajan junto al contenido: ninguna es el tipo del mensaje.
 const CLAVES_DE_SERVICIO = new Set(['messageContextInfo', 'senderKeyDistributionMessage']);
 
 // Tipos con adjunto y su extensión cuando el mensaje no trae fileName ni un subtipo corto.
 export const TIPOS_MEDIA = Object.freeze({
-  imageMessage: 'jpg', videoMessage: 'mp4', audioMessage: 'ogg',
+  imageMessage: 'jpg', videoMessage: 'mp4', ptvMessage: 'mp4', audioMessage: 'ogg',
   documentMessage: 'bin', stickerMessage: 'webp',
 });
 
@@ -31,10 +31,26 @@ export function tipoDe(m) {
 
 export function extraerTexto(m) {
   if (!m) return '';
+  m = desenvolver(m);
+  const contactos = m.contactsArrayMessage?.contacts || (m.contactMessage ? [m.contactMessage] : []);
+  if (contactos.length) return contactos.map(c => {
+    const vcard = String(c.vcard || '').replace(/\r?\n[ \t]/g, '');
+    const nombre = c.displayName || /^FN:(.*)$/m.exec(vcard)?.[1]?.trim() || '';
+    const numeros = [...vcard.matchAll(/^TEL[^\r\n]*:([^\r\n]*)/gmi)].map(l => {
+      const waid = /waid=(\d+)/i.exec(l[0])?.[1];
+      return waid || l[1].replace(/\D/g, '');
+    }).filter(Boolean);
+    return [nombre, ...new Set(numeros)].filter(Boolean).join(': ');
+  }).filter(Boolean).join('\n');
+  const ubicacion = m.locationMessage || m.liveLocationMessage;
+  if (ubicacion) return [ubicacion.name || ubicacion.caption, ubicacion.address,
+    [ubicacion.degreesLatitude, ubicacion.degreesLongitude].filter(v => v != null).join(', ')]
+    .filter(Boolean).join(': ');
   return m.conversation
     || m.extendedTextMessage?.text
     || m.imageMessage?.caption
     || m.videoMessage?.caption
+    || m.ptvMessage?.caption
     || m.documentMessage?.caption
     || m.reactionMessage?.text
     || '';
