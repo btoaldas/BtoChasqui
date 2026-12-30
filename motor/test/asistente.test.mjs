@@ -1034,6 +1034,47 @@ test('ronda 2: guarda la sesión real de --bg y su jobId para leer, continuar, r
   assert.equal(paradas[0].pid, process.pid); assert.equal(paradas[0].señal, 'SIGINT');
 });
 
+test('RF-11: archivar cierra el seguimiento, apaga la sesión una vez y espera otra mención', async t => {
+  let archivo = null; const apagadas = [];
+  const { a, recibir } = await abrir(t, { ajustes: { vista: 'app' }, tiempos: { silencioMs: 15, rafagaMs: 60, sondeoMs: 5, archivoMs: 5 },
+    vistas: { detectar: () => ({}), abrir: async o => ({ vista: o.vista }) },
+    otrosConectores: { 'claude-code': { detectar: () => ({ disponible: true }), ocupada: () => false,
+      archivada: () => archivo, apagar: async o => { apagadas.push(o.jobId); },
+      turnoVisible: async o => { await o.alAbrir({ sesion: o.sesion, jobId: '0badcafe', puente: 'session_Prueba123' }); return { texto: 'Analizado' }; } } } });
+  await recibir(mensaje()); await esperar(() => a.estado().conversaciones[0].estado === 'lista');
+  const id = a.estado().conversaciones[0].id;
+  archivo = Date.now() - 3600000; await dormir(30);
+  assert.equal(a.estado().conversaciones[0].estado, 'lista', 'un archivado anterior a la conversación no cuenta');
+  archivo = Date.now() + 1; await esperar(() => apagadas.length === 1);
+  assert.equal(a.estado().conversaciones[0].estado, 'cerrada');
+  await recibir(mensaje('sin mención')); await dormir(30);
+  assert.deepEqual(apagadas, ['0badcafe']); assert.equal(a.estado().conversaciones.length, 1);
+  a.reabrirConversacion(id); await dormir(30);
+  assert.equal(a.estado().conversaciones[0].estado, 'lista', 'reabrir no se deshace por el archivado ya atendido');
+  a.cerrarConversacion(id); await dormir(3); archivo = null;
+  await recibir(mensaje('@Claudia otra cosa')); assert.equal(a.estado().conversaciones.length, 2);
+});
+
+test('RF-11: solo cuenta el aviso de archivado de Claude Code, no un corte ni el texto de un tercero', async () => {
+  const c = await import('../src/conectores/claude-code.mjs');
+  const dir = tmp(), falso = visibleFalso(dir), raizApp = path.join(dir, 'app');
+  const o = { ...falso, raizApp, jobId: '0badcafe' };
+  const trans = path.join(o.raizClaude, 'projects', fs.realpathSync(o.carpeta).replace(/[^A-Za-z0-9]/g, '-'));
+  fs.mkdirSync(trans, { recursive: true });
+  const ts = '2026-12-30T02:40:44.851Z', aviso = 'Remote Control disconnected — this session was ended or archived from another device or app (code 4090)';
+  const anotar = (type, content, extra = {}) => fs.appendFileSync(path.join(trans, `${o.sesion}.jsonl`), JSON.stringify({ type, content, timestamp: ts, ...extra }) + '\n');
+  assert.equal(c.archivada(o), null);
+  anotar('system', 'Remote Control disconnected — transport closed');
+  anotar('system', 'Remote Control disconnected — another connection took over this session (code 4090)');
+  anotar('user', aviso); assert.equal(c.archivada(o), null);
+  anotar('system', aviso); assert.equal(c.archivada(o), Date.parse(ts));
+  anotar('system', 'Remote Control', { subtype: 'bridge_status' }); assert.equal(c.archivada(o), null);
+  const ficha = path.join(raizApp, 'claude-code-sessions', 'cuenta', 'org', `local_${o.sesion}.json`);
+  fs.mkdirSync(path.dirname(ficha), { recursive: true });
+  fs.writeFileSync(ficha, JSON.stringify({ isArchived: true, archiveSetAtMs: 123 })); assert.equal(c.archivada(o), 123);
+  await c.apagar(o); assert.equal(fs.existsSync(path.join(o.carpeta, 'llamadas.jsonl')), false, 'sin proceso no hay nada que apagar');
+});
+
 test('ronda 2: el mensajero usa haiku aunque la sesión principal tenga otro modelo', async () => {
   const { turnoVisible } = await import('../src/conectores/claude-code.mjs');
   const o = visibleFalso(tmp());

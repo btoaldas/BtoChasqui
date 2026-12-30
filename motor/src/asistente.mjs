@@ -260,9 +260,9 @@ function transcribirEnProceso(archivo, home, señal) {
 export function crearAsistente({ home = homeDefecto(), conectores = CONECTORES, reloj = Date.now, tiempos = {},
   transcribir = null, binarios = {}, ejecutar = ejecutarArchivo, vistas = crearVistas() } = {}) {
   const r = prepararHome(home);
-  const T = { silencioMs: 4000, rafagaMs: 60000, sondeoMs: 250, tecladoMs: 30000, esperaTecladoMs: 300000, ...tiempos };
+  const T = { silencioMs: 4000, rafagaMs: 60000, sondeoMs: 250, tecladoMs: 30000, esperaTecladoMs: 300000, archivoMs: 3000, ...tiempos };
   const e = leerEstado(home), vivos = new Map(), paradas = new Set();
-  let parado = false, iniciado = false, temporizador = null;
+  let parado = false, iniciado = false, temporizador = null, revision = 0;
   let config = leerConfig(home).asistente;
   const guardar = () => guardarEstado(e, home);
   const fallo = error => { try { anotarRegistro({ evento: 'error_asistente', error: codigo(error) }, home); } catch {} };
@@ -678,8 +678,27 @@ export function crearAsistente({ home = homeDefecto(), conectores = CONECTORES, 
       guardar();
     } finally { vivos.delete(c.id); retirarMarca(c, true); }
   }
+  // Archivar la sesión en la app de Claude deja de seguir el chat y apaga la sesión.
+  function revisarArchivadas() {
+    if (reloj() < revision) return;
+    revision = reloj() + T.archivoMs;
+    for (const c of e.conversaciones) {
+      const conector = conectores[c.ia];
+      if (c.modoSesion !== 'visible' || !c.jobId || !conector?.archivada || reloj() - Date.parse(c.creada) >= 7 * DIA) continue;
+      const cuando = seguro(() => conector.archivada(opcionesSesion(c)));
+      if (!cuando || cuando <= Math.max(c.archivada || 0, Date.parse(c.reabiertaDesde || c.creada))) continue;
+      c.archivada = cuando;
+      if (c.cerradaManual) guardar(); else seguimiento('cerrar', c.id);
+      const opciones = opcionesSesion(c);
+      const pendiente = (async () => conector.apagar(opciones))().catch(error => {
+        fallo(error); avisar('Archivaste una sesión del asistente, pero no se pudo apagar. Ya no se sigue ese chat.');
+      }).finally(() => paradas.delete(pendiente));
+      paradas.add(pendiente);
+    }
+  }
   function bombear() {
     actualizar();
+    revisarArchivadas();
     if (parado || !config.activo) return;
     for (const c of e.conversaciones) {
       if (vivos.size >= 2) break;

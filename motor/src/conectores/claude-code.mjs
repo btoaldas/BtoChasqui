@@ -237,6 +237,44 @@ export function detener(entrada) {
   if (!p) return o.jobId ? correrVisible({ ...o, señal: undefined }, ['stop', o.jobId]).then(() => true) : false;
   (entrada.matar || process.kill)(p.pid, 'SIGINT'); return true;
 }
+function fichaApp(o) {
+  const base = o.raizApp || (process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support', 'Claude')
+    : process.platform === 'win32' && process.env.APPDATA ? path.join(process.env.APPDATA, 'Claude') : null);
+  if (!base) return null;
+  const raiz = path.join(base, 'claude-code-sessions'), listar = d => { try { return fs.readdirSync(d); } catch { return []; } };
+  for (const cuenta of listar(raiz)) for (const org of listar(path.join(raiz, cuenta))) {
+    try { return JSON.parse(fs.readFileSync(path.join(raiz, cuenta, org, `local_${o.sesion}.json`), 'utf8')); } catch {}
+  }
+  return null;
+}
+// Momento (ms) en que el dueño archivó la sesión, o null. Un corte de red deja otro aviso y no cuenta.
+export function archivada(entrada) {
+  const o = opcionesVisible(entrada), ficha = fichaApp(o);
+  // La sesión que ya continuó en la app se archiva en su propia ficha.
+  if (ficha) return ficha.isArchived && Number.isFinite(ficha.archiveSetAtMs) ? ficha.archiveSetAtMs : null;
+  let fd, texto;
+  try {
+    fd = fs.openSync(path.join(o.transcripciones, `${o.sesion}.jsonl`), 'r');
+    const tam = fs.fstatSync(fd).size, cola = Buffer.alloc(Math.min(tam, 256 * 1024));
+    texto = cola.toString('utf8', 0, fs.readSync(fd, cola, 0, cola.length, tam - cola.length));
+  } catch { return null; } finally { if (fd !== undefined) fs.closeSync(fd); }
+  for (const linea of texto.split('\n').reverse()) {
+    if (!linea.includes('Remote Control') && !linea.includes('bridge_status')) continue;
+    try {
+      const e = JSON.parse(linea);
+      // Solo vale lo que anota Claude Code; el mismo texto en un mensaje es de un tercero.
+      if (e.type !== 'system') continue;
+      if (e.subtype === 'bridge_status') return null;
+      if (e.content.includes('session was ended or archived') && e.content.includes('4090')) return Date.parse(e.timestamp) || null;
+    } catch {}
+  }
+  return null;
+}
+// Detiene la sesión de segundo plano. La conversación se conserva; la que continuó en la app la cierra la app.
+export async function apagar(entrada) {
+  const o = opcionesVisible(entrada);
+  if (JOB.test(o.jobId) && procesoVisible(o)) await correrVisible({ ...o, tiempoMaximoMs: 30000 }, ['stop', o.jobId]);
+}
 export function leerRespuestas(entrada) {
   const o = opcionesVisible(entrada), es = eventos(o), desde = indiceTurno(es, o.turno);
   if (desde < 0) return { entregado: false, texto: '' };

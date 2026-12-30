@@ -140,7 +140,8 @@ La sesión puede verse en tres lugares:
 - el panel de BtoChasqui.
 
 El panel también lista siempre todas las conversaciones y permite abrirlas,
-detenerlas o dejar de seguirlas. Puedes elegir la vista al activar el asistente
+detenerlas o dejar de seguirlas. Si archivas la sesión en la aplicación de Claude,
+BtoChasqui la apaga y deja de seguir ese chat hasta otra mención. Puedes elegir la vista al activar el asistente
 desde el terminal con una pregunta de configuración, o cambiarla desde el panel
 con **Dónde ver la conversación**. Con `btochasqui asistente vista app`,
 `btochasqui asistente vista terminal` o `btochasqui asistente vista panel`
@@ -260,7 +261,7 @@ Quita el arranque automático y la orden `btochasqui`. **No borra tus datos**
 
 ## Estado
 
-- Versión 0.7.1, en desarrollo.
+- Versión 0.7.2, en desarrollo.
 - Probado en macOS (Apple Silicon). Linux (deb) probado en contenedor y motor de
   Windows probado en una VM; los instaladores no van firmados.
 
