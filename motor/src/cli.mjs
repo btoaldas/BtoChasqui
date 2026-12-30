@@ -990,6 +990,7 @@ async function ordenServicio(args, home) {
   const supervisar = extraerBandera(args, '--supervisar');
   sinArgumentos(args, 'btochasqui servicio [--supervisar]');
   if (supervisar) return supervisarServicio(home);
+  process.env.PATH = (await cargar('./conectores/claude-code.mjs', 'asistente')).pathDelUsuario();
   const servicio = await cargar('./servicio.mjs', 'servicio');
   await servicio.iniciarServicio({ home });
   return 0;

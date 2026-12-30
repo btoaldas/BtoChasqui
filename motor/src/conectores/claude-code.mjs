@@ -14,6 +14,15 @@ const JOB = /^[0-9a-f]{8}$/i;
 const HERRAMIENTAS = new Set(['Read', 'Grep', 'Glob']);
 const MAX_SALIDA = 16 * 1024 * 1024;
 
+// El servicio arranca con un PATH mínimo del sistema, sin las carpetas donde estas CLI se instalan para el
+// usuario. Van primero: son las que él actualiza, y en las del sistema puede quedar una copia vieja o rota.
+export function pathDelUsuario(env = process.env, plataforma = process.platform, homedir = os.homedir()) {
+  const p = plataforma === 'win32' ? path.win32 : path.posix;
+  const propias = ['.local/bin', '.opencode/bin', '.npm-global/bin', '.bun/bin'].map(d => p.join(homedir, d));
+  if (plataforma === 'win32' && env.APPDATA) propias.push(p.join(env.APPDATA, 'npm'));
+  return [...new Set([...propias, ...String(env.PATH || '').split(p.delimiter).filter(Boolean)])].join(p.delimiter);
+}
+
 export function buscarBinario(nombre, env = process.env, plataforma = process.platform) {
   const p = plataforma === 'win32' ? path.win32 : path.posix;
   const extensiones = plataforma === 'win32' ? ['', '.exe', '.cmd', '.bat'] : [''];

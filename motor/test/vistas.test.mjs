@@ -278,3 +278,14 @@ test('hook ejecutable niega una entrada rota y no falla abierto', async () => {
   });
   assert.equal(JSON.parse(salida).hookSpecificOutput.permissionDecision, 'deny');
 });
+
+test('el servicio, con PATH mínimo, encuentra la IA del usuario antes que una copia vieja del sistema', async () => {
+  const { buscarBinario, pathDelUsuario } = await import('../src/conectores/claude-code.mjs');
+  const casa = tmp(), sistema = tmp(), nombre = process.platform === 'win32' ? 'codex.exe' : 'codex';
+  const propia = path.join(casa, '.local', 'bin'); fs.mkdirSync(propia, { recursive: true });
+  for (const dir of [propia, sistema]) fs.writeFileSync(path.join(dir, nombre), '', { mode: 0o755 });
+  const env = { PATH: sistema };
+  assert.equal(buscarBinario('codex', env), path.join(sistema, nombre));
+  assert.equal(buscarBinario('codex', { PATH: pathDelUsuario(env, process.platform, casa) }), path.join(propia, nombre));
+  assert.ok(pathDelUsuario({ PATH: 'C:\\Sistema', APPDATA: 'C:\\Datos' }, 'win32', 'C:\\Yo').startsWith('C:\\Yo\\.local\\bin;'));
+});
