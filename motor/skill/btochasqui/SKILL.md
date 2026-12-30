@@ -41,8 +41,8 @@ btochasqui asistente cerrar <id>
 btochasqui asistente reabrir <id>
 ```
 
-Hoy solo existe el conector `claude-code`. Un agente no debe ofrecer Codex,
-DeepSeek, Hermes o Antigravity como opciones activas de esta función.
+Los conectores son `claude-code`, `codex` y `deepseek` (por OpenCode). Codex y
+DeepSeek se ven en el panel. No ofrezcas Hermes ni Antigravity.
 
 Antes de activar, explica el efecto real: el texto y los adjuntos de los chats
 mencionados irán al proveedor elegido y consumirán su plan. `activar` requiere

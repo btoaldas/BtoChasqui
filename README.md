@@ -120,11 +120,18 @@ sin espacios. Al cambiarlo, el nombre anterior deja de responder. Si tiene al
 menos seis letras, acepta una errata o intercambio pequeño; si tiene menos,
 la mención debe ser exacta.
 
-Hoy solo puedes elegir *“Claude Code”*. Codex, DeepSeek, Hermes y Antigravity
-aparecen como entregas próximas y todavía no están disponibles como conectores
-del asistente. Puedes cambiar la IA en el panel o con
-`btochasqui asistente ia claude-code`. El cambio solo afecta a conversaciones
-nuevas.
+Puedes elegir *“Claude Code”*, *“Codex”* (0.180.0 o posterior) o *“DeepSeek por
+OpenCode”* (OpenCode 2). Hermes y Antigravity todavía no están disponibles.
+Cambia la IA en el panel o con `btochasqui asistente ia claude-code`, `codex` o
+`deepseek`. El cambio solo afecta a conversaciones nuevas.
+
+Con Codex y DeepSeek, el análisis se ve en el panel. Al terminar puedes
+continuar la conversación en la terminal con *“Continuar”*: Codex queda en solo
+lectura y pide permiso para lo demás; OpenCode pregunta antes de cada acción.
+Mientras la tengas abierta ahí, evita que entren mensajes nuevos: BtoChasqui no
+puede saber que la estás usando. En Windows, OpenCode se ve solo en el panel.
+DeepSeek usa la cuenta que tengas en OpenCode; el modelo se escribe como
+`proveedor/modelo` y por defecto es `deepseek/deepseek-flash`.
 
 La sesión puede verse en tres lugares:
 
@@ -253,7 +260,7 @@ Quita el arranque automático y la orden `btochasqui`. **No borra tus datos**
 
 ## Estado
 
-- Versión 0.6.0, en desarrollo.
+- Versión 0.7.0, en desarrollo.
 - Probado en macOS (Apple Silicon). Linux (deb) probado en contenedor y motor de
   Windows probado en una VM; los instaladores no van firmados.
 

@@ -12,6 +12,54 @@ const id = '12345678-1234-1234-1234-123456789012';
 const jobId = '0badcafe';
 const puente = 'session_Ab123';
 
+test('T6 panel: disponibilidad y descargas por IA; DeepSeek exige proveedor/modelo', () => {
+  const nodo = tag => ({ tag, children: [], attrs: {}, textContent: '', value: '', checked: false,
+    setAttribute(k, v) { this.attrs[k] = v; }, addEventListener() {}, focus() {},
+    appendChild(hijo) { this.children.push(hijo); return hijo; }, replaceChildren(...hijos) { this.children = hijos; } });
+  const nodos = new Map();
+  const campo = id => { if (!nodos.has(id)) nodos.set(id, nodo('div')); return nodos.get(id); };
+  const contexto = { URL, document: { addEventListener() {}, getElementById: campo, createElement: nodo,
+    createTextNode: textContent => ({ textContent }), querySelector: s => ({ value: s.includes('ast-ia') ? 'deepseek' : 'todos' }) } };
+  const fuente = fs.readFileSync(new URL('../panel/app.js', import.meta.url), 'utf8')
+    .replace(/\}\)\(\);\s*$/, 'globalThis.panelPrueba = { estadoApp, renderizarOpcionesIaAsistente, construirPayloadConfigAsistente }; })();');
+  vm.runInNewContext(fuente, contexto);
+  const { estadoApp, renderizarOpcionesIaAsistente, construirPayloadConfigAsistente } = contexto.panelPrueba;
+  estadoApp.asistenteEstado = { disponibles: [
+    { id: 'codex', nombre: 'Codex', disponible: true, estado: 'instalada', descarga: 'https://learn.chatgpt.com/docs/app' },
+    { id: 'deepseek', nombre: 'DeepSeek', disponible: false, instalada: true, estado: 'version_no_probada',
+      motivo: 'OpenCode: versión 3.0.0 no probada', descarga: 'https://opencode.ai/download' },
+  ] };
+  renderizarOpcionesIaAsistente();
+  const todos = n => [n, ...(n.children || []).flatMap(todos)];
+  const elementos = todos(campo('ast-ia-lista'));
+  assert.equal(elementos.filter(n => n.tag === 'a').length, 2);
+  assert.match(elementos.map(n => n.textContent).join(' '), /Instalada/);
+  assert.match(elementos.map(n => n.textContent).join(' '), /versión 3.0.0 no probada/);
+  assert.equal(elementos.find(n => n.attrs?.value === 'deepseek').attrs.disabled, '');
+  campo('ast-cfg-nombre').value = 'Claudia'; campo('ast-cfg-modelo').value = 'sin-proveedor';
+  campo('ast-cfg-tope-conv').value = '12'; campo('ast-cfg-tope-turnos').value = '30';
+  assert.match(construirPayloadConfigAsistente().error, /proveedor\/modelo/);
+});
+
+test('T6: cada IA continúa con su id real y OpenCode no ofrece enlace de app', async () => {
+  const sesion = 'ses_Prueba123';
+  assert.deepEqual(ordenSesion('codex', id), ['codex', 'resume', '--sandbox', 'read-only', '--ask-for-approval', 'on-request', id]);
+  assert.deepEqual(ordenSesion('deepseek', sesion), ['opencode', '--standalone', '--session', sesion]);
+  assert.throws(() => ordenSesion('deepseek', id), /id_invalido/);
+  assert.throws(() => ordenSesion('codex', sesion), /id_invalido/);
+  assert.equal(enlaceApp('codex', id), `codex://threads/${id}`);
+  assert.throws(() => enlaceApp('deepseek', sesion), /app_sin_enlace_de_sesion/);
+  assert.equal(detectarIA('codex', { buscar: () => null }).descarga, 'https://learn.chatgpt.com/docs/app');
+  assert.equal(detectarIA('deepseek', { buscar: () => null }).descarga, 'https://opencode.ai/download');
+  const llamadas = [];
+  const v = crearVistas({ buscar: n => `/bin/${n}`, existe: () => true,
+    ejecutar: async (bin, args) => { llamadas.push({ bin, args }); } });
+  await v.abrir({ vista: 'terminal', ia: 'deepseek', sesion, carpeta: tmp() });
+  assert.equal(llamadas.length, 1);
+  await assert.rejects(v.abrir({ vista: 'app', ia: 'deepseek', sesion, carpeta: tmp() }), /app_sin_enlace_de_sesion/);
+  assert.equal(llamadas.length, 1);
+});
+
 test('ronda 4 P2: marca externa manda sobre una transcripción atrasada del dueño, incluso ilegible', () => {
   const base = tmp(), carpeta = path.join(base, 'chat'), transcripciones = path.join(base, 'transcripciones');
   fs.mkdirSync(carpeta); fs.mkdirSync(transcripciones); fs.writeFileSync(path.join(carpeta, 'dato.txt'), 'dato');
@@ -33,7 +81,8 @@ test('ronda 4 P2: marca externa manda sobre una transcripción atrasada del due�
 test('ronda 2: attach recibe el jobId de ocho hexadecimales en todos los sistemas', async () => {
   assert.deepEqual(ordenSesion('claude-code', jobId), ['claude', 'attach', jobId]);
   assert.throws(() => ordenSesion('claude-code', id), /id_invalido/);
-  for (const ia of ['codex', 'hermes', 'deepseek', 'antigravity']) assert.equal(ordenSesion(ia, id).at(-1), id);
+  for (const ia of ['codex', 'hermes', 'antigravity']) assert.equal(ordenSesion(ia, id).at(-1), id);
+  assert.equal(ordenSesion('deepseek', 'ses_Prueba123').at(-1), 'ses_Prueba123');
   for (const plataforma of ['darwin', 'win32', 'linux']) {
     const llamadas = [], carpeta = tmp();
     const vistas = crearVistas({ plataforma, buscar: n => `/bin/${n}`,

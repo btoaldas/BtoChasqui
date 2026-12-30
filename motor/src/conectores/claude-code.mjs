@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn, execFile } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { lineaCmd } from '../integrar.mjs';
@@ -282,11 +282,97 @@ export function detectar({ binario = buscarBinario('claude') } = {}) {
 
 // Solo el entorno necesario para localizar la CLI y su cuenta. No hereda los tokens
 // de BtoChasqui, otras API ni el arnés del agente que arrancó el servicio.
-function entorno() {
+export function entorno() {
   // Sin USER, Claude Code no encuentra su sesión en el llavero de macOS.
   const permitidas = ['PATH', 'HOME', 'USER', 'LOGNAME', 'USERNAME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SystemRoot',
     'WINDIR', 'ComSpec', 'PATHEXT', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL'];
   return Object.fromEntries(permitidas.filter(k => process.env[k] !== undefined).map(k => [k, process.env[k]]));
+}
+
+// Los conectores sin sesión viva comparten transporte, entorno y lectura de versión.
+// Claude conserva su flujo propio, tanto visible como restringido.
+function entradaCli(binario, args) {
+  if (!binario) throw new Error('ia_no_disponible');
+  if (/\.(cmd|bat)$/i.test(binario)) {
+    const entradas = { codex: '@openai/codex/bin/codex.js', opencode: 'opencode-ai/bin/opencode' };
+    const nombre = path.basename(binario).replace(/\.(cmd|bat)$/i, '').toLowerCase();
+    if (!Object.hasOwn(entradas, nombre)) throw new Error('ia_no_disponible');
+    const entrada = path.join(path.dirname(binario), 'node_modules', entradas[nombre]);
+    if (!fs.statSync(entrada).isFile()) throw new Error('ia_no_disponible');
+    return { archivo: process.execPath, args: [entrada, ...args] };
+  }
+  return /\.[cm]?js$/i.test(binario) ? { archivo: process.execPath, args: [binario, ...args] }
+    : { archivo: binario, args };
+}
+const versiones = new Map();
+export function leerVersion(binario) {
+  try {
+    const orden = entradaCli(binario, ['--version']);
+    const st = fs.statSync(orden.archivo === process.execPath ? orden.args[0] : orden.archivo);
+    const clave = `${binario}:${st.mtimeMs}:${st.size}`;
+    if (versiones.has(clave)) return versiones.get(clave);
+    const version = execFileSync(orden.archivo, orden.args, { env: entorno(), shell: false, windowsHide: true,
+      timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 65536, encoding: 'utf8' }).trim();
+    versiones.set(clave, version); return version;
+  } catch { return ''; }
+}
+
+export function ejecutarJsonl({ binario, args, carpeta, texto, señal, tiempoMaximoMs = 600000,
+  env = entorno(), alEvento, alCerrar }) {
+  if (señal?.aborted) return Promise.reject(new Error('turno_cancelado'));
+  return new Promise((ok, falla) => {
+    const orden = entradaCli(binario, args);
+    const hijo = spawn(orden.archivo, orden.args, { cwd: carpeta, env, shell: false, windowsHide: true,
+      detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
+    let error, resto = '', errores = '', total = 0, terminado = false;
+    const matar = motivo => {
+      error ||= motivo instanceof Error ? motivo : new Error(motivo);
+      if (!hijo.pid) return;
+      if (process.platform === 'win32') {
+        const kill = spawn(path.join(env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'),
+          ['/pid', String(hijo.pid), '/t', '/f'], { shell: false, windowsHide: true, stdio: 'ignore' });
+        kill.on('error', () => hijo.kill('SIGKILL'));
+      } else {
+        try { process.kill(-hijo.pid, 'SIGKILL'); } catch { hijo.kill('SIGKILL'); }
+      }
+    };
+    const cancelar = () => matar('turno_cancelado');
+    const plazo = setTimeout(() => matar('turno_plazo_agotado'), tiempoMaximoMs);
+    const fin = e => {
+      if (terminado) return;
+      terminado = true; clearTimeout(plazo); señal?.removeEventListener('abort', cancelar);
+      if (error || e) falla(error || e); else ok();
+    };
+    const leer = linea => {
+      if (!linea.trim() || error) return;
+      let evento; try { evento = JSON.parse(linea); } catch { matar('stream_json_invalido'); return; }
+      try { alEvento(evento); } catch (e) { matar(e); }
+    };
+    hijo.stdout.setEncoding('utf8');
+    hijo.stdout.on('data', d => {
+      total += Buffer.byteLength(d);
+      if (total > MAX_SALIDA) { matar('turno_salida_demasiada'); return; }
+      if (error) return;
+      resto += d; let i;
+      while (!error && (i = resto.indexOf('\n')) >= 0) {
+        const linea = resto.slice(0, i); resto = resto.slice(i + 1); leer(linea);
+      }
+    });
+    hijo.stderr.on('data', d => {
+      total += d.length; errores = (errores + d.toString()).slice(-4096);
+      if (total > MAX_SALIDA) matar('turno_salida_demasiada');
+    });
+    hijo.on('error', () => fin(new Error('ia_no_disponible')));
+    hijo.on('close', code => {
+      if (resto) leer(resto);
+      if (!error) { try { alCerrar(code, errores); } catch (e) { error = e; } }
+      fin();
+    });
+    hijo.stdin.on('error', e => { if (e.code !== 'EPIPE') matar('turno_entrada_fallida'); });
+    señal?.addEventListener('abort', cancelar, { once: true });
+    if (señal?.aborted) cancelar();
+    hijo.stdin.end(texto);
+  });
 }
 
 export function turno({ carpeta, sesion, nueva, texto, modelo = '', señal, binario = buscarBinario('claude'), tiempoMaximoMs = 600000 }) {

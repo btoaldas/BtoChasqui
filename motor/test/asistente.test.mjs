@@ -26,6 +26,234 @@ function registrar(home, m) {
   fs.appendFileSync(d.rutas(home).mensajes, JSON.stringify(m) + '\n', { mode: 0o600 });
   return m;
 }
+
+// CLI ficticias: nunca usan cuentas ni ejecutables reales. Se conservan todas las invocaciones.
+function cliFalsa(ia, { eventos, version = ia === 'codex' ? 'codex-cli 0.180.0' : '2.0.26',
+  colgar = false, salidaGrande = false, codigo = 0, stderr = '' } = {}) {
+  const dir = tmp(), carpeta = path.join(dir, 'chat'), binario = path.join(dir, 'ia.cjs');
+  fs.mkdirSync(carpeta); fs.mkdirSync(path.join(carpeta, 'adjuntos'));
+  fs.writeFileSync(path.join(carpeta, 'conversacion.jsonl'), '{"texto":"Ficticio"}\n');
+  const sesion = ia === 'codex' ? crypto.randomUUID() : 'ses_Prueba123';
+  eventos ||= ia === 'codex' ? [
+    { type: 'thread.started', thread_id: sesion },
+    { type: 'item.completed', item: { type: 'agent_message', phase: 'commentary', text: 'No es respuesta' } },
+    { type: 'tool_call', tool: 'exec' },
+    { type: 'item.completed', item: { type: 'agent_message', phase: 'final_answer', text: 'Respuesta final' } },
+    { type: 'turn.completed' },
+  ] : [{ type: 'text', sessionID: sesion, part: { text: 'Respuesta final' } }];
+  fs.writeFileSync(binario, `const fs = require('node:fs');
+if (process.argv.includes('--version')) { process.stdout.write(${JSON.stringify(version)}); process.exit(0); }
+let texto = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', d => texto += d);
+process.stdin.on('end', () => {
+  fs.appendFileSync('invocaciones.jsonl', JSON.stringify({ args: process.argv.slice(2), texto, pid: process.pid,
+    cwd: process.cwd(), clavesEntorno: Object.keys(process.env).sort(), usuario: Boolean(process.env.USER),
+    login: Boolean(process.env.LOGNAME), config: JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || 'null'),
+    configHome: process.env.XDG_CONFIG_HOME, proyectoApagado: process.env.OPENCODE_CONFIG_PROJECT_DISABLE,
+    actualizarApagado: process.env.OPENCODE_DISABLE_AUTOUPDATE }) + '\\n');
+  ${colgar ? 'setInterval(() => {}, 1000);' : ''}
+  for (const e of ${JSON.stringify(eventos)}) process.stdout.write(JSON.stringify(e) + '\\n');
+  ${salidaGrande ? 'process.stdout.write("x".repeat(16 * 1024 * 1024 + 1));' : ''}
+  process.stderr.write(${JSON.stringify(stderr)}); process.exitCode = ${codigo};
+});`, { flag: 'wx' });
+  return { carpeta, binario, sesion, invocaciones: () => lineas(path.join(carpeta, 'invocaciones.jsonl')) };
+}
+
+const CONFIG_CODEX = ['project_doc_max_bytes=0', 'features.hooks=false', 'features.plugins=false',
+  'features.apps=false', 'mcp_servers={}', 'approval_policy="never"', 'suppress_unstable_features_warning=true',
+  'features.shell_tool=false', 'features.unified_exec=false', 'features.multi_agent=false', 'features.memories=false',
+  'features.skip_host_skill_discovery=true', 'default_permissions="solo"',
+  'permissions.solo.filesystem={":minimal"="read",":project_roots"={"."="read"}}', 'web_search=disabled'];
+const CONFIG_OPENCODE = { permissions: [
+  { action: '*', resource: '*', effect: 'deny' },
+  { action: 'read', resource: 'conversacion.jsonl', effect: 'allow' },
+  { action: 'read', resource: 'adjuntos/*', effect: 'allow' },
+], instructions: [], plugins: [], mcp: {}, skills: { paths: [] }, snapshots: false };
+
+for (const ia of ['codex', 'opencode']) {
+  test(`T6 ${ia}: aislamiento exacto, texto solo por stdin, última respuesta y mismo id al continuar`, async () => {
+    const c = await import(`../src/conectores/${ia}.mjs`), o = cliFalsa(ia), sesiones = [];
+    const texto = 'Dato hostil $(crear_archivo) ; & `orden`\n--model atacante';
+    assert.equal((await c.turno({ ...o, nueva: true, texto, alSesion: id => sesiones.push(id) })).texto, 'Respuesta final');
+    assert.deepEqual(sesiones, [o.sesion]);
+    const [inv] = o.invocaciones();
+    assert.equal(inv.texto, texto); assert.equal(inv.cwd, fs.realpathSync(o.carpeta));
+    assert.equal(inv.args.some(a => a.includes('Dato hostil')), false);
+    const claves = ['PATH', 'HOME', 'USER', 'LOGNAME', 'USERNAME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
+      'SystemRoot', 'WINDIR', 'ComSpec', 'PATHEXT', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL'];
+    if (ia === 'opencode') claves.push('OPENCODE_CONFIG_CONTENT', 'OPENCODE_CONFIG_PROJECT_DISABLE',
+      'OPENCODE_DISABLE_AUTOUPDATE', 'XDG_CONFIG_HOME');
+    const { entorno } = await import('../src/conectores/claude-code.mjs');
+    assert.equal(Object.keys(entorno()).every(k => claves.includes(k)), true);
+    // macOS la genera al iniciar Node, incluso con env vacío. No se hereda.
+    assert.equal(Object.hasOwn(entorno(), '__CF_USER_TEXT_ENCODING'), false);
+    if (process.platform === 'darwin') claves.push('__CF_USER_TEXT_ENCODING');
+    assert.equal(inv.clavesEntorno.every(k => claves.includes(k)), true);
+    assert.equal(inv.usuario, Boolean(process.env.USER)); assert.equal(inv.login, Boolean(process.env.LOGNAME));
+    if (ia === 'codex') assert.deepEqual(inv.args, ['-a', 'never', 'exec', '--ignore-user-config', '--ignore-rules',
+      '--skip-git-repo-check', '--json', ...CONFIG_CODEX.flatMap(v => ['-c', v]), '-']);
+    else {
+      assert.deepEqual(inv.args, ['run', '--standalone', '--format', 'json', '--model', 'deepseek/deepseek-flash']);
+      assert.deepEqual(inv.config, CONFIG_OPENCODE);
+      assert.equal(inv.proyectoApagado, 'true'); assert.equal(inv.actualizarApagado, 'true');
+      assert.deepEqual(fs.readdirSync(inv.configHome), []);
+      // tmpdir puede usar /var y realpath /private/var en macOS: medir el destino.
+      const relativa = path.relative(fs.realpathSync(path.dirname(o.carpeta)), fs.realpathSync(inv.configHome));
+      assert.equal(path.isAbsolute(relativa) || relativa === '..' || relativa.startsWith('..' + path.sep), false);
+    }
+    await c.turno({ ...o, nueva: false, texto: 'Segundo turno', modelo: ia === 'codex' ? 'modelo-prueba' : 'deepseek/otro',
+      alSesion: id => sesiones.push(id) });
+    const segunda = o.invocaciones()[1];
+    if (ia === 'codex') {
+      assert.deepEqual(segunda.args.slice(0, 5), ['-a', 'never', 'exec', 'resume', o.sesion]);
+      assert.deepEqual(segunda.args.slice(-3), ['--model', 'modelo-prueba', '-']);
+    } else assert.deepEqual(segunda.args.slice(-2), ['--session', o.sesion]);
+    assert.equal(segunda.texto, 'Segundo turno'); assert.deepEqual(sesiones, [o.sesion, o.sesion]);
+  });
+
+  test(`T6 ${ia}: versión no probada y CLI ausente no ejecutan turnos`, async () => {
+    const c = await import(`../src/conectores/${ia}.mjs`);
+    for (const version of ia === 'codex' ? ['codex-cli 0.179.9', 'versión desconocida'] : ['1.9.0', '3.0.0', 'desconocida']) {
+      const o = cliFalsa(ia, { version });
+      const estado = c.detectar({ binario: o.binario });
+      assert.equal(estado.instalada, true); assert.equal(estado.disponible, false);
+      assert.equal(estado.estado, 'version_no_probada'); assert.match(estado.motivo, /versión.*no probada/i);
+      await assert.rejects(c.turno({ ...o, nueva: true, texto: 'Dato' }), /ia_version_no_probada/);
+      assert.equal(fs.existsSync(path.join(o.carpeta, 'invocaciones.jsonl')), false);
+    }
+    assert.equal(c.detectar({ binario: null }).estado, 'falta');
+    await assert.rejects(c.turno({ carpeta: tmp(), nueva: true, texto: 'Dato', binario: null }), /ia_no_disponible/);
+  });
+
+  test(`T6 ${ia}: falta de cuenta, salida fallida y ausencia de id no inventan una sesión`, async () => {
+    const c = await import(`../src/conectores/${ia}.mjs`);
+    const eventos = ia === 'codex' ? [{ type: 'error', message: '401 Unauthorized: not logged in' }]
+      : [{ type: 'error', error: { type: 'provider.auth' } }];
+    const o = cliFalsa(ia, { eventos, codigo: 1 }), sesiones = [];
+    await assert.rejects(c.turno({ ...o, nueva: true, texto: 'Dato', alSesion: id => sesiones.push(id) }), /ia_sin_sesion/);
+    assert.deepEqual(sesiones, []);
+    const sinId = cliFalsa(ia, { eventos: ia === 'codex' ? [
+      { type: 'item.completed', item: { type: 'agent_message', text: 'Incompleto' } }, { type: 'turn.completed' },
+    ] : [{ type: 'text', part: { text: 'Incompleto' } }] });
+    await assert.rejects(c.turno({ ...sinId, nueva: true, texto: 'Dato', alSesion: id => sesiones.push(id) }), /turno_fallido/);
+    assert.deepEqual(sesiones, []);
+    await assert.rejects(c.turno({ ...cliFalsa(ia, { codigo: 1 }), nueva: true, texto: 'Dato' }), /turno_fallido/);
+    if (ia === 'codex') {
+      await assert.rejects(c.turno({ ...cliFalsa(ia, { eventos: [
+        { type: 'thread.started', thread_id: crypto.randomUUID() },
+        { type: 'item.completed', item: { type: 'agent_message', text: 'Sin completar' } },
+      ] }), nueva: true, texto: 'Dato' }), /turno_fallido/);
+    }
+  });
+
+  test(`T6 ${ia}: plazo, señal y tope de salida matan el proceso y conservan el id recibido`, async () => {
+    const c = await import(`../src/conectores/${ia}.mjs`);
+    for (const modo of ['señal', 'plazo', 'salida']) {
+      const o = cliFalsa(ia, { colgar: modo !== 'salida', salidaGrande: modo === 'salida' });
+      const control = new AbortController(); let sesion;
+      const p = c.turno({ ...o, nueva: true, texto: 'Dato', señal: control.signal,
+        tiempoMaximoMs: modo === 'plazo' ? 300 : 5000, alSesion: id => { sesion = id; } });
+      const rechazo = assert.rejects(p, new RegExp(modo === 'señal' ? 'turno_cancelado'
+        : modo === 'plazo' ? 'turno_plazo_agotado' : 'turno_salida_demasiada'));
+      if (modo === 'señal') { await esperar(() => sesion); control.abort(); }
+      await rechazo; assert.equal(sesion, o.sesion);
+      assert.throws(() => process.kill(o.invocaciones()[0].pid, 0), { code: 'ESRCH' });
+    }
+    const o = cliFalsa(ia), control = new AbortController(); control.abort();
+    await assert.rejects(c.turno({ ...o, nueva: true, texto: 'Dato', señal: control.signal }), /turno_cancelado/);
+    assert.equal(fs.existsSync(path.join(o.carpeta, 'invocaciones.jsonl')), false);
+  });
+}
+
+test('T6 Codex: cada evento prohibido interrumpe incluso antes de completarse', async t => {
+  const c = await import('../src/conectores/codex.mjs');
+  for (const type of ['item.started', 'item.completed']) for (const herramienta of ['command_execution', 'file_change', 'mcp_tool_call', 'web_search', 'herramienta_futura']) {
+    await t.test(`${type} ${herramienta}`, async () => {
+      const o = cliFalsa('codex', { eventos: [{ type, item: { type: herramienta } }], colgar: true });
+      await assert.rejects(c.turno({ ...o, nueva: true, texto: 'Dato', tiempoMaximoMs: 2000 }), /aislamiento_no_garantizado/);
+      assert.throws(() => process.kill(o.invocaciones()[0].pid, 0), { code: 'ESRCH' });
+    });
+  }
+});
+
+test('T6: envoltorios npm de Windows usan la entrada Node y el chat nunca entra en argv', async () => {
+  for (const ia of ['codex', 'opencode']) {
+    const c = await import(`../src/conectores/${ia}.mjs`), o = cliFalsa(ia);
+    const base = path.dirname(o.binario), binario = path.join(base, `${ia}.cmd`);
+    const entrada = path.join(base, 'node_modules', ia === 'codex' ? '@openai/codex/bin/codex.js' : 'opencode-ai/bin/opencode');
+    fs.mkdirSync(path.dirname(entrada), { recursive: true }); fs.copyFileSync(o.binario, entrada);
+    fs.writeFileSync(binario, 'ESTE ENVOLTORIO NO DEBE EJECUTARSE', { flag: 'wx' });
+    const texto = '%TOKEN_FICTICIO% & echo NO_EJECUTAR';
+    assert.equal((await c.turno({ ...o, binario, nueva: true, texto })).texto, 'Respuesta final');
+    const inv = o.invocaciones()[0]; assert.equal(inv.texto, texto); assert.equal(inv.args.includes(texto), false);
+  }
+});
+
+test('T6 Codex: imágenes solo desde adjuntos validados y sin aceptar escapes por enlaces', async () => {
+  const c = await import('../src/conectores/codex.mjs'), o = cliFalsa('codex');
+  const foto = path.join(o.carpeta, 'adjuntos', 'foto.png'); fs.writeFileSync(foto, Buffer.from('89504e470d0a1a0a', 'hex'));
+  await c.turno({ ...o, nueva: true, texto: 'Foto', imagenes: ['adjuntos/foto.png'] });
+  const args = o.invocaciones()[0].args, i = args.indexOf('--image');
+  assert.equal(args[i + 1], fs.realpathSync(foto)); assert.equal(args[i + 2], '-c'); assert.equal(args.at(-1), '-');
+  const fuera = path.join(path.dirname(o.carpeta), 'privado.png'); fs.writeFileSync(fuera, 'Privado ficticio');
+  fs.symlinkSync(fuera, path.join(o.carpeta, 'adjuntos', 'escape.png'));
+  for (const imagen of ['../privado.png', 'adjuntos/escape.png']) {
+    await assert.rejects(c.turno({ ...o, nueva: true, texto: 'Foto', imagenes: [imagen] }), /adjunto_invalido/);
+  }
+  assert.equal(o.invocaciones().length, 1);
+});
+
+test('T6 OpenCode: no reutiliza configuración ajena ni acepta modelo sin proveedor', async () => {
+  const c = await import('../src/conectores/opencode.mjs'), o = cliFalsa('opencode');
+  await c.turno({ ...o, nueva: true, texto: 'Dato' });
+  fs.writeFileSync(path.join(o.invocaciones()[0].configHome, 'ajeno.json'), '{}', { flag: 'wx' });
+  await assert.rejects(c.turno({ ...o, nueva: false, texto: 'Otro dato' }), /aislamiento_no_garantizado/);
+  const otro = cliFalsa('opencode');
+  for (const modelo of ['deepseek-flash', '/modelo', 'deepseek/', 'uno/dos/tres']) {
+    await assert.rejects(c.turno({ ...otro, nueva: true, texto: 'Dato', modelo }), /turno_invalido/);
+  }
+  assert.equal(fs.existsSync(path.join(otro.carpeta, 'invocaciones.jsonl')), false);
+});
+
+test('T6 OpenCode: solo read y siempre dentro de la carpeta real', async t => {
+  const c = await import('../src/conectores/opencode.mjs');
+  for (const tool of ['bash', 'write', 'edit', 'mcp', 'webfetch']) await t.test(tool, async () => {
+    const o = cliFalsa('opencode', { eventos: [{ type: 'tool_use', part: { tool, state: { status: 'pending' } } }], colgar: true });
+    await assert.rejects(c.turno({ ...o, nueva: true, texto: 'Dato', tiempoMaximoMs: 2000 }), /aislamiento_no_garantizado/);
+    assert.throws(() => process.kill(o.invocaciones()[0].pid, 0), { code: 'ESRCH' });
+  });
+  for (const escape of ['../fuera.txt', 'adjuntos/escape.txt', null]) await t.test(String(escape), async () => {
+    const o = cliFalsa('opencode', { eventos: [{ type: 'tool_use', part: { tool: 'read',
+      state: { status: 'completed', input: { path: escape } } } }], colgar: true });
+    const fuera = path.join(path.dirname(o.carpeta), 'fuera.txt'); fs.writeFileSync(fuera, 'Privado ficticio');
+    fs.symlinkSync(fuera, path.join(o.carpeta, 'adjuntos', 'escape.txt'));
+    await assert.rejects(c.turno({ ...o, nueva: true, texto: 'Dato', tiempoMaximoMs: 2000 }), /aislamiento_no_garantizado/);
+  });
+  await t.test('un fallo de ejecución no cuenta como rechazo', async () => {
+    const o = cliFalsa('opencode', { eventos: [{ type: 'tool_use', part: { tool: 'shell',
+      state: { status: 'error', error: 'Command failed: Permission denied: shell' } } }], colgar: true });
+    await assert.rejects(c.turno({ ...o, nueva: true, texto: 'Dato', tiempoMaximoMs: 2000 }), /aislamiento_no_garantizado/);
+  });
+  const rechazo = (tool, error) => ({ type: 'tool_use', sessionID: 'ses_Prueba123', part: { tool, state: { status: 'error', error } } });
+  const o = cliFalsa('opencode', { eventos: [
+    rechazo('write', 'Unknown tool: write'), rechazo('shell', 'Permission denied: shell'), rechazo('read', 'Permission denied: read'),
+    { type: 'tool_use', sessionID: 'ses_Prueba123', part: { tool: 'read',
+      state: { status: 'completed', input: { path: 'conversacion.jsonl' } } } },
+    { type: 'text', sessionID: 'ses_Prueba123', part: { text: 'Lectura permitida' } },
+  ] });
+  assert.equal((await c.turno({ ...o, nueva: true, texto: 'Dato' })).texto, 'Lectura permitida');
+});
+
+test('T6 OpenCode: la carpeta vacía que él mismo crea no impide continuar; un archivo de configuración sí', async () => {
+  const c = await import('../src/conectores/opencode.mjs');
+  const o = cliFalsa('opencode', { eventos: [{ type: 'text', sessionID: 'ses_Prueba123', part: { text: 'Bien' } }] });
+  await c.turno({ ...o, nueva: true, texto: 'Dato' });
+  const propia = path.join(path.dirname(fs.realpathSync(o.carpeta)), '.opencode-config', 'opencode');
+  fs.mkdirSync(propia);
+  assert.equal((await c.turno({ ...o, nueva: false, sesion: 'ses_Prueba123', texto: 'Dato' })).texto, 'Bien');
+  fs.writeFileSync(path.join(propia, 'opencode.json'), '{}');
+  await assert.rejects(c.turno({ ...o, nueva: false, sesion: 'ses_Prueba123', texto: 'Dato' }), /aislamiento_no_garantizado/);
+});
+
 async function abrir(t, { ajustes = {}, home = tmp(), conectar, otrosConectores = {}, ...opciones } = {}) {
   const { crearAsistente } = await import('../src/asistente.mjs');
   d.prepararHome(home);
@@ -40,6 +268,75 @@ async function abrir(t, { ajustes = {}, home = tmp(), conectar, otrosConectores 
   const recibir = m => a.recibir(registrar(home, m));
   return { a, home, llamadas, recibir };
 }
+
+test('T6 CA-04: las conversaciones abiertas conservan IA, modelo y sesión al cambiar los ajustes', async t => {
+  for (const ia of ['codex', 'deepseek']) await t.test(ia, async sub => {
+    const turnos = [], sesion = ia === 'codex' ? crypto.randomUUID() : 'ses_Original123';
+    const conector = { detectar: () => ({ disponible: true }), turno: async o => {
+      turnos.push(o); o.alSesion(sesion); return { texto: 'Analizado' };
+    } };
+    const { a, home, llamadas, recibir } = await abrir(sub, { ajustes: { ia }, otrosConectores: { [ia]: conector } });
+    await recibir(mensaje());
+    assert.equal(JSON.parse(fs.readFileSync(path.join(d.rutas(home).asistente, 'estado.json'))).conversaciones[0].sesion, null);
+    await esperar(() => a.estado().conversaciones[0].estado === 'lista');
+    d.guardarConfig({ asistente: { ia: 'claude-code', modelo: 'otro' } }, home);
+    await recibir(mensaje('Sigue con la IA original'));
+    await esperar(() => turnos.length === 2 && a.estado().conversaciones[0].estado === 'lista');
+    assert.equal(a.estado().conversaciones[0].ia, ia);
+    assert.equal(turnos[1].modelo, ''); assert.equal(turnos[1].sesion, sesion); assert.equal(turnos[1].nueva, false);
+    await recibir(mensaje('@Claudia', { chat: OTRO })); await esperar(() => llamadas.length === 1);
+    assert.equal(a.estado().conversaciones[1].ia, 'claude-code'); assert.equal(llamadas[0].modelo, 'otro');
+    assert.notEqual(llamadas[0].sesion, sesion);
+  });
+});
+
+test('T6: sesión persistida al llegar, sin ventanas automáticas, continuación manual y contexto incremental', async t => {
+  for (const ia of ['codex', 'deepseek']) await t.test(ia, async sub => {
+    const home = tmp(); d.prepararHome(home);
+    registrar(home, mensaje('CONTEXTO_ANTERIOR', { ts: new Date(Date.now() - 86400000).toISOString() }));
+    const turnos = [], aperturas = [], sesion = ia === 'codex' ? crypto.randomUUID() : 'ses_Real123';
+    let terminar;
+    const conector = { detectar: () => ({ disponible: true }), turno: async o => {
+      turnos.push(o); o.alSesion(sesion);
+      return turnos.length === 1 ? new Promise(ok => { terminar = () => ok({ texto: 'Primer análisis' }); }) : { texto: 'Segundo análisis' };
+    } };
+    const { a, recibir } = await abrir(sub, { home, ajustes: { ia, vista: 'terminal', abrir: 'siempre' },
+      otrosConectores: { [ia]: conector }, vistas: { detectar: () => ({}),
+        abrir: async o => { aperturas.push(o); return { vista: o.vista }; } } });
+    await recibir(mensaje('PRIMER_CONTEXTO @Claudia')); await esperar(() => terminar);
+    const id = a.estado().conversaciones[0].id;
+    const guardada = JSON.parse(fs.readFileSync(path.join(d.rutas(home).asistente, 'estado.json'))).conversaciones[0];
+    assert.equal(guardada.sesion, sesion); assert.equal(guardada.iniciada, true);
+    assert.deepEqual(aperturas, []);
+    await assert.rejects(a.abrirConversacion(id), /sesion_ocupada/);
+    terminar(); await esperar(() => a.estado().conversaciones[0].estado === 'lista');
+    assert.match(turnos[0].texto, /PRIMER_CONTEXTO/); assert.match(turnos[0].texto, /CONTEXTO_ANTERIOR/);
+    assert.deepEqual(aperturas, []); assert.match(a.estado().aviso, /panel.*Continuar/);
+    assert.match(a.detalle(id).continuar, new RegExp(ia === 'codex'
+      ? `codex resume --sandbox read-only --ask-for-approval on-request ${sesion}`
+      : `/usr/bin/env 'OPENCODE_CONFIG_CONTENT=.*"effect":"ask".*' opencode --standalone --session ${sesion}`));
+    await a.abrirConversacion(id); assert.equal(aperturas.length, 1); assert.equal(aperturas[0].sesion, sesion);
+    await recibir(mensaje('NUEVO_CONTEXTO')); await esperar(() => turnos.length === 2 && a.estado().conversaciones[0].estado === 'lista');
+    assert.match(turnos[1].texto, /NUEVO_CONTEXTO/); assert.equal(turnos[1].texto.includes('PRIMER_CONTEXTO'), false);
+    assert.equal(turnos[1].texto.includes('CONTEXTO_ANTERIOR'), false); assert.equal(aperturas.length, 1);
+  });
+});
+
+test('T6: fallo sin id no inventa sesión y un fallo de aislamiento no se reintenta', async t => {
+  for (const conId of [false, true]) await t.test(String(conId), async sub => {
+    let intentos = 0; const sesion = crypto.randomUUID();
+    const { a, home, recibir } = await abrir(sub, { ajustes: { ia: 'codex' }, otrosConectores: { codex: {
+      detectar: () => ({ disponible: true }), turno: async o => {
+        intentos++; if (conId) o.alSesion(sesion);
+        throw new Error(conId ? 'aislamiento_no_garantizado' : 'ia_sin_sesion');
+      },
+    } } });
+    await recibir(mensaje()); await esperar(() => a.estado().conversaciones[0].estado === 'error');
+    const c = JSON.parse(fs.readFileSync(path.join(d.rutas(home).asistente, 'estado.json'))).conversaciones[0];
+    assert.equal(c.sesion, conId ? sesion : null); assert.equal(c.iniciada, conId);
+    if (conId) assert.equal(intentos, 1);
+  });
+});
 
 test('CA-14 RF-10: cierre, omitidos, nueva mención y reapertura sin recuperar mensajes omitidos', async t => {
   const { a, home, llamadas, recibir } = await abrir(t, { tiempos: { silencioMs: 100, rafagaMs: 200, sondeoMs: 5 } });

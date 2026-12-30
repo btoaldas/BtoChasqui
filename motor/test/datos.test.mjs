@@ -7,6 +7,24 @@ import * as d from '../src/datos.mjs';
 
 const tmpHome = () => fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-datos-'));
 
+test('T6: Codex y DeepSeek se eligen sin encender; Hermes y Antigravity siguen rechazados', () => {
+  const h = tmpHome(); d.prepararHome(h);
+  for (const ia of ['codex', 'deepseek', 'claude-code']) {
+    d.guardarConfig({ asistente: { ia } }, h);
+    assert.equal(d.leerConfig(h).asistente.ia, ia);
+    assert.equal(d.leerConfig(h).asistente.activo, false);
+  }
+  for (const ia of ['hermes', 'antigravity']) {
+    assert.throws(() => d.guardarConfig({ asistente: { ia } }, h), /config_invalida: asistente.ia/);
+  }
+  d.guardarConfig({ asistente: { ia: 'deepseek', modelo: 'deepseek/deepseek-flash' } }, h);
+  for (const modelo of ['sin-proveedor', '/modelo', 'proveedor/', 'uno/dos/tres', 'uno/--opcion']) {
+    assert.throws(() => d.guardarConfig({ asistente: { modelo } }, h), /config_invalida: asistente.modelo/);
+  }
+  d.guardarConfig({ asistente: { modelo: '' } }, h);
+  assert.equal(d.leerConfig(h).asistente.modelo, '');
+});
+
 test('007: asistente apagado, fusión anidada, validación estricta y pendientes forzados', () => {
   const h = tmpHome(); const r = d.prepararHome(h);
   const a = d.leerConfig(h).asistente;

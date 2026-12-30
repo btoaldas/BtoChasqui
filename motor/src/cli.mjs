@@ -1022,8 +1022,12 @@ async function ordenAsistente(args, { home, stdin, stdout, json, vistas = crearV
         respuesta = await pregunta('Escribe "si" para activar: ');
         if (respuesta !== 'si') { escribir(stdout, 'El asistente sigue apagado.'); return 0; }
         const ajustes = leerConfig(home).asistente, local = vistas.detectar(ajustes.ia);
+        if (ajustes.ia !== 'claude-code') {
+          const comprobada = estadoAsistente(home).disponibles.find(d => d.id === ajustes.ia);
+          if (comprobada) Object.assign(local, comprobada);
+        }
         if (!local.disponible) {
-          escribir(stdout, `${local.nombre} no está instalado. Descarga oficial: ${local.descarga}`);
+          escribir(stdout, `${local.motivo || `${local.nombre} no está instalado`}. Descarga oficial: ${local.descarga}`);
           if (await pregunta('Abrir la página de descarga (si/no) [no]: ') === 'si') await vistas.descargar(ajustes.ia, false);
           escribir(stdout, 'Instala la IA y vuelve a activar el asistente.'); return 2;
         }
@@ -1055,13 +1059,20 @@ async function ordenAsistente(args, { home, stdin, stdout, json, vistas = crearV
     }
     estado = estadoAsistente(home);
   }
-  if (orden === 'activar') {
+  if (orden === 'activar' && estado.ia === 'claude-code') {
     await abrirConfianzaAsistente(home, vistas);
     escribir(stdout, 'En la terminal abierta en asistente/, acepta la confianza de Claude Code una sola vez. Sus conversaciones heredan esa confianza.');
   }
   if (json) salidaJson(stdout, estado);
   else {
     escribir(stdout, `Asistente ${estado.activo ? 'encendido' : 'apagado'}: @${estado.nombre}, IA: ${estado.ia}`);
+    for (const ia of estado.disponibles) {
+      const etiqueta = ia.estado === 'version_no_probada' ? 'versión no probada' : ia.disponible ? 'instalada' : 'falta';
+      escribir(stdout, `${ia.nombre}: ${etiqueta}${ia.version ? ` (${ia.version})` : ''}. Descarga: ${ia.descarga || ''}`);
+    }
+    if (estado.ia !== 'claude-code' && leerConfig(home).asistente.vista !== 'panel') {
+      escribir(stdout, 'El análisis se ve en el panel. Usa Continuar al terminar.');
+    }
     for (const c of estado.conversaciones) escribir(stdout, `${c.nombre}: ${c.estado}, ${c.mensajes} mensajes`);
     if (estado.aviso) escribir(stdout, estado.aviso);
   }

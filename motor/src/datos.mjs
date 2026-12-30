@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-export const VERSION = '0.6.0';
+export const VERSION = '0.7.0';
 const ES_WINDOWS = process.platform === 'win32';
 
 const MOTORES_VALIDOS = Object.freeze(['whisper', 'apple', 'comando']);
@@ -176,8 +176,10 @@ function validarConfig(c) {
   const invalido = campo => { throw new Error(`config_invalida: asistente.${campo}`); };
   if (typeof a?.activo !== 'boolean') invalido('activo');
   if (typeof a.nombre !== 'string' || !/^[\p{L}\p{N}]{3,20}$/u.test(a.nombre.normalize('NFC'))) invalido('nombre');
-  if (a.ia !== 'claude-code') invalido('ia');
+  if (!['claude-code', 'codex', 'deepseek'].includes(a.ia)) invalido('ia');
   if (typeof a.modelo !== 'string' || !/^(?!-)[A-Za-z0-9._:/-]{0,80}$/.test(a.modelo)) invalido('modelo');
+  if (a.ia === 'deepseek' && a.modelo !== ''
+    && !/^[A-Za-z0-9][A-Za-z0-9._:-]*\/[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(a.modelo)) invalido('modelo');
   if (!['todos', 'contactos', 'lista'].includes(a.quien)) invalido('quien');
   if (!Array.isArray(a.lista) || a.lista.length > 200 || a.lista.some(n => typeof n !== 'string' || !/^[1-9]\d{5,14}$/.test(n))) invalido('lista');
   if (typeof a.grupos !== 'boolean') invalido('grupos');

@@ -15,6 +15,20 @@ function homeTemporal() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'btochasqui-cli-'));
 }
 
+test('T6: CLI selecciona las nuevas IA, enumera estado y descarga y conserva apagado', async () => {
+  const home = homeTemporal();
+  for (const ia of ['codex', 'deepseek']) {
+    const estado = JSON.parse((await btochasqui(['asistente', 'ia', ia, '--json'], home)).stdout);
+    assert.equal(estado.ia, ia); assert.equal(estado.activo, false);
+    assert.deepEqual(estado.disponibles.map(d => d.id), ['claude-code', 'codex', 'deepseek']);
+    const texto = (await btochasqui(['asistente'], home)).stdout;
+    assert.match(texto, /Codex/); assert.match(texto, /DeepSeek/);
+    assert.match(texto, /https:\/\/learn.chatgpt.com\/docs\/app/);
+    assert.match(texto, /https:\/\/opencode.ai\/download/);
+  }
+  for (const ia of ['hermes', 'antigravity']) await assert.rejects(btochasqui(['asistente', 'ia', ia], home), /config_invalida/);
+});
+
 test('007: asistente apagado sin servicio; nombre e IA se validan; activar exige TTY', async () => {
   const h = homeTemporal();
   assert.match((await btochasqui(['asistente'], h)).stdout, /apagado/i);

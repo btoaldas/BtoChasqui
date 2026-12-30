@@ -4530,6 +4530,8 @@
     const mapa = {
       ia_no_disponible: 'La herramienta de IA elegida no está disponible en este equipo.',
       ia_sin_sesion: 'La IA no tiene la sesión iniciada. Ábrela, entra con tu cuenta y vuelve a intentarlo.',
+      ia_version_no_probada: 'La versión instalada de esta IA no está probada. Consulta la descarga oficial en Ajustes.',
+      aislamiento_no_garantizado: 'La IA intentó usar herramientas o leer fuera de la conversación. Se canceló el turno.',
       carpeta_sin_confianza: 'Abre Claude desde el botón de confianza o con "btochasqui asistente activar". En la terminal de asistente/, acepta la confianza una sola vez; sus conversaciones la heredan.',
       solo_lectura_no_garantizado: 'No se pudo verificar el modo de solo lectura de la IA; el turno se canceló por seguridad.',
       guardia_no_disponible: 'No se pudo comprobar la guardia de la sesión visible. El análisis continúa en el panel.',
@@ -4729,7 +4731,9 @@
       const detalle = habilitada
         ? el('span', {
             class: 'asistente-ia-disponible',
-            text: d.app && d.app.nombre
+            text: ['codex', 'deepseek'].includes(id)
+              ? `Instalada${d.version ? ` (${visibleTexto(d.version)})` : ''}. Los turnos se ven en el panel.`
+              : d.app && d.app.nombre
               ? (d.app.instalada ? `Disponible (app ${visibleTexto(d.app.nombre)} instalada)` : `CLI disponible (${visibleTexto(d.app.nombre)} de escritorio no instalada)`)
               : 'Disponible',
           })
@@ -4747,6 +4751,10 @@
           detalle
         )
       );
+      const descarga = validarHrefSeguro(d.descarga || '');
+      if (descarga) opcion.appendChild(el('a', {
+        href: descarga, target: '_blank', rel: 'noopener noreferrer', text: 'Descargar',
+      }));
       cont.appendChild(opcion);
     }
   }
@@ -4770,6 +4778,7 @@
       faltantes.push({
         tipo: 'ia',
         nombre: visibleTexto(iaObj.nombre || iaObj.id),
+        instalada: Boolean(iaObj.instalada),
         detalle: visibleTexto(iaObj.motivo || 'La herramienta de línea de comandos no está instalada en este equipo.'),
         descarga: validarHrefSeguro(iaObj.descarga || ''),
       });
@@ -4857,10 +4866,10 @@
       cont.appendChild(el('div', {
         class: 'asistente-alerta-falta',
         role: 'region',
-        'aria-label': 'No tienes instalado ' + item.nombre,
+        'aria-label': (item.instalada ? 'Versión no probada de ' : 'No tienes instalado ') + item.nombre,
       },
         el('div', { class: 'asistente-alerta-texto' },
-          el('strong', { text: 'No tienes instalado ' + item.nombre }),
+          el('strong', { text: (item.instalada ? 'Versión no probada de ' : 'No tienes instalado ') + item.nombre }),
           el('span', { class: 'texto-secundario', text: item.detalle })
         ),
         acciones
@@ -4978,6 +4987,10 @@
       || (estadoApp.configActual && estadoApp.configActual.asistente && estadoApp.configActual.asistente.ia)
       || 'claude-code';
     const ia = radioIa && radioIa.value ? radioIa.value : iaFallback;
+    if (ia === 'deepseek' && modelo && !/^[A-Za-z0-9][A-Za-z0-9._:-]*\/[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(modelo)) {
+      $('ast-cfg-modelo').focus();
+      return { error: 'Para DeepSeek escribe proveedor/modelo, por ejemplo deepseek/deepseek-flash, o déjalo vacío.' };
+    }
 
     const vista = ['app', 'terminal', 'panel'].includes($('ast-cfg-vista').value) ? $('ast-cfg-vista').value : 'app';
     const siFalta = ['terminal', 'panel'].includes($('ast-cfg-sifalta').value) ? $('ast-cfg-sifalta').value : 'terminal';
@@ -5353,6 +5366,10 @@
     $('asistente-detalle-meta').textContent = meta.join(' · ');
 
     const enCurso = detalle.estado === 'analizando' || detalle.estado === 'en_cola';
+    const continuacionManual = ['codex', 'deepseek'].includes(detalle.ia);
+    const btnAbrir = $('btn-asistente-abrir');
+    btnAbrir.textContent = continuacionManual ? 'Continuar' : 'Abrir';
+    btnAbrir.disabled = continuacionManual && (enCurso || !detalle.continuar);
     const btnDetener = $('btn-asistente-detener');
     btnDetener.disabled = !enCurso;
     btnDetener.title = enCurso ? 'Cortar el análisis en curso' : 'No hay un análisis en curso en esta conversación';

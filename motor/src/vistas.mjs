@@ -10,9 +10,10 @@ const ejecutarArchivo = promisify(execFile);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const JOB = /^[0-9a-f]{8}$/i;
 const PUENTE = /^session_[A-Za-z0-9]+$/;
+const SESION_OPENCODE = /^ses_[A-Za-z0-9]+$/;
 const CATALOGO = {
   'claude-code': { nombre: 'Claude Code', cli: 'claude', app: 'Claude', descarga: 'https://code.claude.com/docs/en/setup', web: 'https://claude.com/download' },
-  codex: { nombre: 'Codex', cli: 'codex', app: 'Codex', descarga: 'https://chatgpt.com/codex/', web: 'https://chatgpt.com/codex/' },
+  codex: { nombre: 'Codex', cli: 'codex', app: 'Codex', descarga: 'https://learn.chatgpt.com/docs/app', web: 'https://learn.chatgpt.com/docs/app' },
   hermes: { nombre: 'Hermes', cli: 'hermes', app: 'Hermes', descarga: 'https://github.com/NousResearch/hermes-agent', web: 'https://github.com/NousResearch/hermes-agent' },
   deepseek: { nombre: 'DeepSeek por OpenCode', cli: 'opencode', app: 'OpenCode', descarga: 'https://opencode.ai/download', web: 'https://opencode.ai/download' },
   antigravity: { nombre: 'Antigravity', cli: 'agy', app: 'Antigravity', descarga: 'https://antigravity.google/download', web: 'https://antigravity.google/download' },
@@ -41,15 +42,21 @@ export function detectarIA(ia, { plataforma = process.platform, homedir = os.hom
 export function enlaceApp(ia, id) {
   catalogo(ia);
   if (ia === 'claude-code') return `claude://claude.ai/code/${validar(id, PUENTE)}`;
-  validar(id);
+  validar(id, ia === 'deepseek' ? SESION_OPENCODE : UUID);
   if (ia === 'codex') return `codex://threads/${id}`;
-  if (ia === 'deepseek') return `opencode://session/${id}`;
+  // OpenCode no tiene un enlace de app probado para las sesiones de run.
   throw new Error('app_sin_enlace_de_sesion');
 }
+// La sesión contiene texto de terceros: al continuarla, cada acción se le pregunta al dueño.
+const PREGUNTAR = JSON.stringify({ permissions: [{ action: '*', resource: '*', effect: 'ask' }] });
+export const entornoSesion = ia => ia === 'deepseek' ? [`OPENCODE_CONFIG_CONTENT=${PREGUNTAR}`] : [];
 export function ordenSesion(ia, sesion) {
-  const c = catalogo(ia); validar(sesion, ia === 'claude-code' ? JOB : UUID);
-  return [c.cli, ia === 'claude-code' ? 'attach' : ia === 'codex' ? 'resume'
-    : ia === 'deepseek' ? '--session' : ia === 'hermes' ? '--resume' : '--conversation', sesion];
+  const c = catalogo(ia); validar(sesion, ia === 'claude-code' ? JOB : ia === 'deepseek' ? SESION_OPENCODE : UUID);
+  if (ia === 'codex') return [c.cli, 'resume', '--sandbox', 'read-only', '--ask-for-approval', 'on-request', sesion];
+  // Sin --standalone usaría el servicio ya abierto, que ignora estos permisos.
+  if (ia === 'deepseek') return [c.cli, '--standalone', '--session', sesion];
+  return [c.cli, ia === 'claude-code' ? 'attach'
+    : ia === 'hermes' ? '--resume' : '--conversation', sesion];
 }
 
 // Los scripts son fijos. Las órdenes y el aviso se pasan como argumentos a osascript.
@@ -71,24 +78,28 @@ export function crearVistas({ plataforma = process.platform, env = process.env, 
     if (typeof carpeta !== 'string' || !path.isAbsolute(carpeta) || /[\0\r\n]/.test(carpeta)) throw new Error('ruta_invalida');
     const bin = buscar(catalogo(ia).cli);
     if (!bin || /[\0\r\n]/.test(bin)) throw new Error('ia_no_disponible');
+    const extra = args.length ? entornoSesion(ia) : [];
+    // Windows Terminal no recibe variables de entorno por argumento.
+    if (extra.length && plataforma === 'win32') throw new Error('terminal_no_disponible');
+    const orden = extra.length ? ['/usr/bin/env', ...extra, bin, ...args] : [bin, ...args];
     if (plataforma === 'darwin') {
-      const comando = `cd ${citarPosix(carpeta)} && ${[bin, ...args].map(citarPosix).join(' ')}`;
+      const comando = `cd ${citarPosix(carpeta)} && ${orden.map(citarPosix).join(' ')}`;
       await correr('/usr/bin/osascript', ['-e', TERMINAL_MAC, '--', comando]);
     } else if (plataforma === 'win32') {
       const terminal = buscar('wt'); if (!terminal) throw new Error('terminal_no_disponible');
       await correr(terminal, ['new-tab', '--startingDirectory', carpeta, bin, ...args]);
     } else {
       const gnome = buscar('gnome-terminal'), konsole = buscar('konsole'), xterm = buscar('xterm');
-      if (gnome) await correr(gnome, ['--working-directory', carpeta, '--', bin, ...args]);
-      else if (konsole) await correr(konsole, ['--workdir', carpeta, '-e', bin, ...args]);
-      else if (xterm) await correr(xterm, ['-e', bin, ...args], { cwd: carpeta });
+      if (gnome) await correr(gnome, ['--working-directory', carpeta, '--', ...orden]);
+      else if (konsole) await correr(konsole, ['--workdir', carpeta, '-e', ...orden]);
+      else if (xterm) await correr(xterm, ['-e', ...orden], { cwd: carpeta });
       else throw new Error('terminal_no_disponible');
     }
     return { vista: 'terminal' };
   }
   async function abrir({ vista, ia, sesion, jobId, puente, carpeta }) {
     if (vista === 'panel') return { vista };
-    validar(sesion);
+    validar(sesion, ia === 'deepseek' ? SESION_OPENCODE : UUID);
     if (vista === 'app') {
       if (!detectar(ia).app.instalada) throw new Error('app_no_instalada');
       await abrirEnlace(enlaceApp(ia, ia === 'claude-code' ? puente : sesion));
