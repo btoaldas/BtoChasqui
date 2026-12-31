@@ -139,8 +139,9 @@ Cada chat tiene una sola sesión, para siempre: la primera que se abrió. Otra m
 la retoma aunque esté cerrada o archivada y haya pasado un mes, y le entrega lo que se
 habló mientras tanto. Solo se abre otra si eliminas la sesión, o si su IA ya no está
 instalada. Si la tienes abierta en la aplicación de Claude, los mensajes esperan a que
-lleve un minuto quieta; después de cada análisis vuelve a abrirse allí, según lo que
-elegiste para abrir la vista.
+lleve un minuto quieta y sin trabajos en segundo plano; una orden que solo vigila los
+mensajes de WhatsApp no los retiene. Después de cada análisis vuelve a abrirse allí,
+según lo que elegiste para abrir la vista.
 
 La sesión puede verse en tres lugares:
 

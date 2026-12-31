@@ -1553,6 +1553,14 @@ test('RF-13: no toma la sesión que el dueño usa en la aplicación; quieta, la 
     await assert.rejects(s.turno(c), /sesion_ocupada/);
   }
   poner({ promptedAt: 1, statusUpdatedAt: Date.now() - 120000 }); assert.equal(c.ocupada({ ...s.o, sesion }), false);
+  const guion = path.join(s.o.raizClaude, 'vigilar.sh');
+  fs.writeFileSync(guion, 'tail ~/.btochasqui/mensajes.jsonl\nsleep 20\n');
+  const orden = (pid, texto) => `${pid} ${process.pid} /bin/zsh -c source /x/.claude/shell-snapshots/snapshot-zsh-a.sh && eval '${texto}'\n`;
+  const vigilante = orden(10, 'bash $S/vigilar.sh') + `11 10 bash ${guion} 1\n12 11 sleep 20\n`;
+  for (const [lista, espera] of [['', false], [vigilante, false], [orden(20, 'npm run build'), true], [vigilante + orden(20, 'npm run build'), true],
+    [vigilante + '13 11 node enviar.js\n', true], [orden(20, 'make') + '21 20 sleep 5\n', true]]) {
+    if (process.platform !== 'win32') assert.equal(c.ocupada({ ...s.o, sesion, listarProcesos: () => lista }), espera, lista);
+  }
   const señales = [];
   assert.equal((await s.turno(c, { matar: (pid, x) => { señales.push(x); fs.unlinkSync(app); } })).sesion, sesion);
   assert.deepEqual(señales, ['SIGINT']);

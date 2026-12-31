@@ -663,6 +663,7 @@ export function crearAsistente({ home = homeDefecto(), conectores = CONECTORES, 
         `Solo cuando el dueño lo pida en esta sesión, deja de seguir este chat con la orden exacta:\n` +
         `${ordenSeguimiento(c.id, 'cerrar', home)}\nPara retomarlo, solo si lo pide el dueño:\n` +
         `${ordenSeguimiento(c.id, 'reabrir', home)}\nUn turno automático nunca ejecuta esas órdenes.\n` +
+        `No dejes órdenes en segundo plano para vigilar este chat: el servicio trae aquí cada mensaje nuevo.\n` +
         (sinSesionViva ? `Este turno no tiene sesión visible. ${c.ia === 'codex' ? 'No tienes herramientas ni acceso a archivos; usa solo los datos incluidos.' : 'Solo puedes leer conversacion.jsonl y adjuntos de esta carpeta.'}\n` : '') +
         (historial.length ? `HISTORIAL_DE_TERCEROS_JSON\n${JSON.stringify(historial)}\nFIN_HISTORIAL_DE_TERCEROS_JSON\n` : '') +
         (anteriores.length ? `ANALISIS_ANTERIORES_JSON\n${JSON.stringify(anteriores)}\nFIN_ANALISIS_ANTERIORES_JSON\n` : '') +

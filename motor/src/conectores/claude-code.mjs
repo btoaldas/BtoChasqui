@@ -274,20 +274,39 @@ function procesoApp(o) {
   }
   return null;
 }
-function ordenEnMarcha(pid) {
+const PASIVAS = new Set(['bash', 'sh', 'zsh', 'sleep', 'tail', 'jq', 'grep', 'cat', 'cut', 'head', 'date']);
+const listarProcesos = () => execFileSync('/bin/ps', ['-axwwo', 'pid=,ppid=,command='], { encoding: 'utf8', timeout: 10000, maxBuffer: MAX_SALIDA });
+// Un vigilante solo espera mensajes de WhatsApp: lee el registro y en este momento no corre nada más.
+function esVigilante(orden, lista) {
+  const textos = [orden.texto], porVer = [orden.pid];
+  while (porVer.length) {
+    const padre = porVer.pop();
+    for (const p of lista.filter(p => p.padre === padre)) {
+      if (!PASIVAS.has(path.basename(p.texto.split(/\s/, 1)[0]).replace(/^-/, ''))) return false;
+      textos.push(p.texto); porVer.push(p.pid);
+    }
+  }
+  for (const guion of new Set(textos.flatMap(t => t.match(/(?<!\S)\/\S+\.sh(?!\S)/g) || []))) {
+    if (guion.includes('/shell-snapshots/')) continue;
+    try { if (fs.statSync(guion).size <= 65536) textos.push(fs.readFileSync(guion, 'utf8')); } catch {}
+  }
+  return textos.some(t => /btochasqui/i.test(t) && t.includes('mensajes.jsonl'));
+}
+function ordenEnMarcha(pid, listar = listarProcesos) {
   if (process.platform === 'win32') return false;
   try {
-    return execFileSync('/bin/ps', ['-axo', 'ppid=,command='], { encoding: 'utf8', timeout: 10000, maxBuffer: MAX_SALIDA })
-      .split('\n').some(l => l.trim().split(/\s+/, 1)[0] === String(pid) && l.includes('/shell-snapshots/'));
+    const lista = listar().split('\n').map(l => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l)).filter(Boolean)
+      .map(([, id, padre, texto]) => ({ pid: Number(id), padre: Number(padre), texto }));
+    return lista.some(p => p.padre === pid && p.texto.includes('/shell-snapshots/') && !esVigilante(p, lista));
   } catch { return true; }
 }
-const enUso = p => p.status !== 'idle'
-  || Boolean(p.promptedAt) && (Date.now() - (p.statusUpdatedAt || 0) < 60000 || ordenEnMarcha(p.pid));
+const enUso = (p, o) => p.status !== 'idle'
+  || Boolean(p.promptedAt) && (Date.now() - (p.statusUpdatedAt || 0) < 60000 || ordenEnMarcha(p.pid, o.listarProcesos));
 // La aplicación hace lo mismo al rato de no usarla. La conversación se conserva.
 async function soltarApp(o) {
   const p = procesoApp(o);
   if (!p) return;
-  if (enUso(p)) throw new Error('sesion_ocupada');
+  if (enUso(p, o)) throw new Error('sesion_ocupada');
   (o.matar || process.kill)(p.pid, 'SIGINT');
   await esperarVisible({ ...o, tiempoMaximoMs: Math.min(o.tiempoMaximoMs, 15000) }, () => !procesoApp(o), 'sesion_ocupada');
 }
@@ -295,7 +314,7 @@ export function ocupada(entrada) {
   const o = opcionesVisible(entrada), p = procesoVisible(o);
   if (p) return p.status !== 'idle';
   const app = procesoApp(o);
-  return Boolean(app) && enUso(app);
+  return Boolean(app) && enUso(app, o);
 }
 export function detener(entrada) {
   const o = opcionesVisible(entrada);
