@@ -1611,3 +1611,16 @@ test('RF-13: el enlace de la aplicación usa el id de la sesión y rechaza otro 
   await v.abrir({ ...o, app: id }); assert.deepEqual(enlaces, [`claude://resume?session=${id}`]);
   await assert.rejects(v.abrir({ ...o, app: 'x&y' }), /id_invalido/);
 });
+
+test('RF-13 RF-12: la sesión que vio recursos sigue protegiendo el borrador después de apagarlos', async t => {
+  const textos = [];
+  const { a, home, recibir } = await abrir(t, { ajustes: { vista: 'app', recursos: true }, otrosConectores: { 'claude-code': { detectar: () => ({ disponible: true }),
+    turnoVisible: async o => { textos.push([o.recursos, o.texto]); await o.alAbrir({ sesion: o.sesion, jobId: '0badcafe', puente: 'session_Prueba123' }); return { texto: 'Visto' }; } } } });
+  await recibir(mensaje()); await esperar(() => lista(a));
+  a.cerrarConversacion(a.estado().conversaciones[0].id); await dormir(3);
+  d.guardarConfig({ asistente: { recursos: false } }, home); a.actualizar();
+  await recibir(mensaje()); await esperar(() => textos.length === 2 && lista(a));
+  assert.deepEqual(textos.map(x => x[0]), [true, false]);
+  for (const [, texto] of textos) assert.match(texto, /no pongas datos del dueño/);
+  assert.equal(/consultar sus recursos/.test(textos[1][1]), false);
+});
