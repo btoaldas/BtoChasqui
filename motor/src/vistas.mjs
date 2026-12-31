@@ -97,12 +97,13 @@ export function crearVistas({ plataforma = process.platform, env = process.env, 
     }
     return { vista: 'terminal' };
   }
-  async function abrir({ vista, ia, sesion, jobId, puente, carpeta }) {
+  async function abrir({ vista, ia, sesion, jobId, puente, app, carpeta }) {
     if (vista === 'panel') return { vista };
     validar(sesion, ia === 'deepseek' ? SESION_OPENCODE : UUID);
     if (vista === 'app') {
       if (!detectar(ia).app.instalada) throw new Error('app_no_instalada');
-      await abrirEnlace(enlaceApp(ia, ia === 'claude-code' ? puente : sesion));
+      // Una sesión que ya está en la aplicación se abre allí por su id; si estaba archivada, este enlace la desarchiva.
+      await abrirEnlace(ia === 'claude-code' && app ? `claude://resume?session=${validar(app)}` : enlaceApp(ia, ia === 'claude-code' ? puente : sesion));
     } else if (vista === 'terminal') {
       const [, ...args] = ordenSesion(ia, ia === 'claude-code' ? jobId : sesion);
       await abrirTerminal(ia, carpeta, args);

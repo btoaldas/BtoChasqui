@@ -5,6 +5,7 @@ import { buscarBinario, leerVersion, ejecutarJsonl, entorno } from './claude-cod
 
 const SESION = /^ses_[A-Za-z0-9]+$/;
 const idValido = id => typeof id === 'string' && SESION.test(id) && !/[\r\n]/.test(id);
+const SIN_SESION = /\bsession not found\b/i;
 const RECHAZOS = ['Permission denied', 'Unknown tool', 'Tool is not available for this request'];
 const CONFIG = { permissions: [
   { action: '*', resource: '*', effect: 'deny' },
@@ -74,11 +75,13 @@ export async function turno({ carpeta, sesion, nueva, texto, modelo = '', señal
         if (tool !== 'read') throw new Error('aislamiento_no_garantizado');
         if (state?.status === 'completed') comprobarLectura(carpeta, e.part.state.input?.path);
       }
+      if (e.type === 'error' && !nueva && SIN_SESION.test(JSON.stringify(e.error))) throw new Error('sesion_eliminada');
       if (e.type === 'error') throw new Error(e.error?.type === 'provider.auth' ? 'ia_sin_sesion' : 'turno_fallido');
       if (e.type === 'text' && typeof e.part?.text === 'string') textos.push(e.part.text);
     },
     alCerrar(code, errores) {
       if (code !== 0 || !recibida || !textos.length) {
+        if (!nueva && SIN_SESION.test(errores)) throw new Error('sesion_eliminada');
         throw new Error(/provider\.auth|not logged in|unauthorized|\b401\b/i.test(errores) ? 'ia_sin_sesion' : 'turno_fallido');
       }
     } });

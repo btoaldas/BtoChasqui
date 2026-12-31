@@ -125,7 +125,9 @@ function limitarTexto(entrada) {
   return { ...entrada, texto: entrada.texto.slice(0, MAX_TEXTO), nota: [entrada.nota, 'texto truncado'].filter(Boolean).join('. ') };
 }
 function detalle(c, home) {
-  const entradas = c.registros.map(m => {
+  // Al retomar, los registros vuelven a ser los del día; lo recibido antes en esta conversación está en el historial.
+  const recibidos = new Set(c.recibidos);
+  const entradas = [...(c.historial || []).filter(m => recibidos.has(clave(m))), ...c.registros].map(m => {
     const original = entradaDe(m);
     return limitarTexto({ ...(c.contexto?.[clave(m)] || original), quien: original.quien, esDueño: original.esDueño });
   });
@@ -171,8 +173,8 @@ function aplicarSeguimiento(e, c, accion, ahora, home) {
     return { estado: c.estado, omitidos };
   }
   if (accion !== 'reabrir') throw new Error('accion_invalida');
-  const indice = e.conversaciones.indexOf(c);
-  if (e.conversaciones.slice(indice + 1).some(x => chatCanonico(x.chat, home) === chatCanonico(c.chat, home))) throw new Error('conversacion_mas_nueva');
+  if (c.eliminada) throw new Error('sesion_eliminada');
+  if (e.conversaciones.some(x => x !== c && abierta(x) && chatCanonico(x.chat, home) === chatCanonico(c.chat, home))) throw new Error('conversacion_mas_nueva');
   if (abierta(c)) return { estado: c.estado };
   c.reabiertaDesde = new Date(ahora).toISOString(); c.ultima = c.reabiertaDesde;
   c.cerradaManual = null; c.estado = 'lista'; c.cola = []; c.turno = null;
@@ -263,7 +265,7 @@ export function crearAsistente({ home = homeDefecto(), conectores = CONECTORES, 
   const r = prepararHome(home);
   const T = { silencioMs: 4000, rafagaMs: 60000, sondeoMs: 250, tecladoMs: 30000, esperaTecladoMs: 300000, archivoMs: 3000, ...tiempos };
   const e = leerEstado(home), vivos = new Map(), paradas = new Set();
-  let parado = false, iniciado = false, temporizador = null, revision = 0;
+  let parado = false, iniciado = false, temporizador = null, revision = 0, conservadas = 0;
   let config = leerConfig(home).asistente;
   const guardar = () => guardarEstado(e, home);
   const fallo = error => { try { anotarRegistro({ evento: 'error_asistente', error: codigo(error) }, home); } catch {} };
@@ -326,7 +328,8 @@ export function crearAsistente({ home = homeDefecto(), conectores = CONECTORES, 
       await notificar('Hay una conversación del asistente. Puedes abrirla desde el panel.');
       if (parado || !config.activo || !abierta(c)) return { vista: c.vista || vista };
       // Una sola ventana por conversación: lo que siga llegando entra en la que ya se mostró.
-      if (config.abrir === 'nunca' || c.mostrada) return { vista: c.vista || vista };
+      // La que ya está en la aplicación se vuelve a abrir allí después de cada turno.
+      if (config.abrir === 'nunca' || c.mostrada && !c.enApp) return { vista: c.vista || vista };
       if (config.abrir === 'sin_teclear') {
         const inicio = reloj();
         while (!parado && config.activo && abierta(c)) {
@@ -338,6 +341,8 @@ export function crearAsistente({ home = homeDefecto(), conectores = CONECTORES, 
         }
         if (parado || !config.activo || !abierta(c)) return { vista: c.vista || vista };
       }
+      // Llegó otro mensaje mientras se esperaba: se abrirá al terminar ese turno.
+      if (c.enApp && vivos.has(c.id)) return { vista: c.vista || vista };
     }
     const cadena = [...new Set([vista, config.siFalta, 'panel'])]
       .filter(actual => !(c.ia === 'deepseek' && actual === 'app'));
@@ -345,7 +350,7 @@ export function crearAsistente({ home = homeDefecto(), conectores = CONECTORES, 
     for (const actual of cadena) {
       try {
         if (actual !== 'panel' && c.modoSesion !== 'visible' && !sinSesionViva) throw new Error('sesion_solo_panel');
-        const resultado = await vistas.abrir({ vista: actual, ia: c.ia, sesion: c.sesion, jobId: c.jobId, puente: c.puente, carpeta: carpetaDe(c) });
+        const resultado = await vistas.abrir({ vista: actual, ia: c.ia, sesion: c.sesion, jobId: c.jobId, puente: c.puente, app: c.enApp, carpeta: carpetaDe(c) });
         c.vista = resultado.vista; c.mostrada = true; guardar();
         if (actual !== vista) { avisar(c.confianzaPendiente ? AVISO_CONFIANZA : `No se pudo abrir la vista ${vista}. La conversación sigue en ${actual}.`); await notificar(e.aviso); }
         return resultado;
@@ -420,12 +425,31 @@ export function crearAsistente({ home = homeDefecto(), conectores = CONECTORES, 
   }
   // Lo que ya se concluyó con el mismo chat en conversaciones anteriores. Nunca de otro chat.
   // Lo escrito en una sesión que pudo ver los recursos del dueño, aunque luego se apagaran, solo pasa a otro turno que también los tenga, con la misma IA.
+  // Una sesión que empieza de nuevo también recibe lo analizado en su propia conversación.
   function analisisAnteriores(c, recursos) {
     const chat = chatCanonico(c.chat, home);
-    return e.conversaciones.filter(x => x.id !== c.id && Date.parse(x.creada) <= Date.parse(c.creada) && chatCanonico(x.chat, home) === chat)
+    return e.conversaciones.filter(x => (x.id !== c.id || !c.iniciada) && chatCanonico(x.chat, home) === chat)
       .sort((x, y) => Date.parse(x.creada) - Date.parse(y.creada)).slice(-5)
       .flatMap(x => leerAnalisis(home, x.id).filter(a => a.tipo === 'analisis' && a.texto && (!a.recursos || recursos && a.quien === c.ia)).slice(-3)
         .map(a => ({ conversacion: x.creada, ts: a.ts, analisis: String(a.texto).slice(0, 4000) })));
+  }
+  // Una sola sesión por chat, para siempre: la primera que se abrió, aunque esté cerrada o archivada.
+  // Solo si el dueño la eliminó, o su IA ya no está instalada, se abre otra.
+  function sesionFija(chat, listas) {
+    return e.conversaciones.find(c => {
+      if (c.eliminada || chatCanonico(c.chat, home) !== chat || !listas.has(c.ia)) return false;
+      if (c.iniciada && c.sesion && !vivos.has(c.id) && seguro(() => conectores[c.ia].eliminada?.(opcionesSesion(c)))) c.eliminada = true;
+      return !c.eliminada;
+    });
+  }
+  function retomar(c, momento) {
+    aplicarSeguimiento(e, c, 'reabrir', momento, home);
+    Object.assign(c, contextoInicial(chatCanonico(c.chat, home)), { acuse: false, mostrada: false, recursos: config.recursos });
+    const usados = new Set([...c.registros, ...c.historial].map(clave));
+    c.contexto = Object.fromEntries(Object.entries(c.contexto).filter(([id]) => usados.has(id)));
+    if (c.modoSesion === 'panel' && config.vista !== 'panel' && conectores[c.ia].turnoVisible) {
+      c.modoSesion = 'visible'; c.desdePanel = c.iniciada;
+    }
   }
   function acuse(c) {
     if (!config.acuse.activo || c.chat.endsWith('@g.us') || c.acuse) return;
@@ -449,17 +473,23 @@ export function crearAsistente({ home = homeDefecto(), conectores = CONECTORES, 
     if (!c) {
       if (e.conversaciones.some(x => chatCanonico(x.chat, home) === chat && ts <= Date.parse(x.cerradaManual || x.reabiertaDesde))) return;
       if (m.fromMe || !detectarMencion(m.text, config.nombre)) return;
-      if (!disponibles(conectores, vistas).some(d => d.id === config.ia && d.disponible)) { avisar('La IA elegida no está disponible. Consulta su página de descarga en Ajustes.'); return; }
+      const listas = new Set(disponibles(conectores, vistas).filter(d => d.disponible).map(d => d.id));
+      c = sesionFija(chat, listas);
+      if (!c && !listas.has(config.ia)) { avisar('La IA elegida no está disponible. Consulta su página de descarga en Ajustes.'); return; }
       if (e.topes.conversaciones.length >= config.conversacionesHora) { avisar('Se alcanzó el tope de conversaciones por hora'); return; }
       const momento = recuperado ? Math.min(reloj(), ts) : reloj();
-      const nombre = leerLibreta(home).find(c => c.numero === numeroChat(chat, home))?.nombre || m.pushName || m.chatNombre || chat;
-      c = { id: crypto.randomUUID(), chat, nombre, estado: 'en_cola',
-        creada: new Date(momento).toISOString(), ultima: new Date(momento).toISOString(), mensajes: 0,
-        ia: config.ia, modelo: config.modelo, sesion: SIN_SESION_VIVA.has(config.ia) ? null : crypto.randomUUID(), iniciada: false, recursos: config.recursos,
-        ...contextoInicial(chat), contexto: {}, recibidos: [], cola: [], turno: null };
-      e.conversaciones.push(c); e.topes.conversaciones.push(reloj());
-      const carpeta = carpetaDe(c);
-      fs.mkdirSync(path.join(carpeta, 'adjuntos'), { recursive: true, mode: 0o700 });
+      // Desde la hora de la propia mención, que llega un poco antes de atenderla.
+      if (c) retomar(c, Math.min(momento, ts));
+      else {
+        const nombre = leerLibreta(home).find(c => c.numero === numeroChat(chat, home))?.nombre || m.pushName || m.chatNombre || chat;
+        c = { id: crypto.randomUUID(), chat, nombre, estado: 'en_cola',
+          creada: new Date(momento).toISOString(), ultima: new Date(momento).toISOString(), mensajes: 0,
+          ia: config.ia, modelo: config.modelo, sesion: SIN_SESION_VIVA.has(config.ia) ? null : crypto.randomUUID(), iniciada: false, recursos: config.recursos,
+          ...contextoInicial(chat), contexto: {}, recibidos: [], cola: [], turno: null };
+        e.conversaciones.push(c);
+        fs.mkdirSync(path.join(carpetaDe(c), 'adjuntos'), { recursive: true, mode: 0o700 });
+      }
+      e.topes.conversaciones.push(reloj());
       guardar();
       seguro(() => acuse(c));
     }
@@ -595,13 +625,14 @@ export function crearAsistente({ home = homeDefecto(), conectores = CONECTORES, 
   }
   async function ejecutarTurno(c, control) {
     const t = c.turno;
+    let mostrarApp = false;
     try {
       const registros = c.registros.slice(0, t.hasta ?? c.registros.length).filter(m => !c.omitidas?.includes(clave(m)));
       const conector = conectores[c.ia];
       if (!conector) throw new Error('ia_no_disponible');
       const nueva = !c.iniciada;
       c.modoSesion ||= nueva && config.vista !== 'panel' && conector.turnoVisible ? 'visible' : 'panel';
-      // Apagarla rige desde el turno siguiente; encenderla, desde la conversación siguiente.
+      // Apagarla rige desde el turno siguiente; encenderla, desde la mención siguiente.
       const recursos = c.modoSesion === 'visible' && c.recursos === true && config.recursos;
       // Se guarda antes del turno y no se borra: vale aunque se apague la opción o el turno pase al panel.
       if (recursos) c.vioRecursos = true;
@@ -609,7 +640,7 @@ export function crearAsistente({ home = homeDefecto(), conectores = CONECTORES, 
       if (control.signal.aborted || parado || !config.activo || !abierta(c)) return;
       const sinSesionViva = SIN_SESION_VIVA.has(c.ia), entregadas = new Set(c.entradasEntregadas || []);
       const nuevasEntradas = sinSesionViva ? entradas.filter(e => !entregadas.has(e.id)) : entradas;
-      const historial = sinSesionViva && !entregadas.size ? c.historial.map(m => c.contexto[clave(m)]).filter(Boolean) : [];
+      const historial = sinSesionViva ? c.historial.map(m => c.contexto[clave(m)]).filter(e => e && !entregadas.has(e.id)) : [];
       const anteriores = sinSesionViva && !entregadas.size ? analisisAnteriores(c, recursos) : [];
       const instruccion = `Tu nombre es ${config.nombre}. La mención @${config.nombre} se refiere a ti.\n` +
         `En los registros, esDueño solo es true cuando el mensaje procede de la cuenta del dueño (fromMe === true). ` +
@@ -637,7 +668,7 @@ export function crearAsistente({ home = homeDefecto(), conectores = CONECTORES, 
       if (!sinSesionViva) c.iniciada = true;
       guardar();
       const opciones = { carpeta: carpetaDe(c), sesion: c.sesion, jobId: c.jobId, nueva, turno: t.id,
-        archivoTurno: marcaDe(c), texto, instruccion, recursos, contacto: c.nombre, creada: c.creada, modelo: c.modelo, señal: control.signal,
+        archivoTurno: marcaDe(c), texto, instruccion, recursos, contacto: c.nombre, vista: config.vista, modelo: c.modelo, señal: control.signal,
         alSesion: sesion => {
           ordenSesion(c.ia, sesion);
           if (c.iniciada && c.sesion !== sesion) throw new Error('sesion_invalida');
@@ -661,16 +692,22 @@ export function crearAsistente({ home = homeDefecto(), conectores = CONECTORES, 
             if (control.signal.aborted || !abierta(c)) return;
             if (!RE_ID.test(meta.sesion) || !RE_JOB.test(meta.jobId) || /[\r\n]/.test(meta.sesion + meta.jobId)) throw new Error('sesion_visible_invalida');
             c.sesion = meta.sesion; c.jobId = meta.jobId; c.puente = meta.puente;
-            t.enviado = true; guardar(); mostrarAutomaticamente(c);
+            c.enApp = meta.app || null; c.desdePanel = false;
+            t.enviado = true; guardar();
+            if (!c.enApp) mostrarAutomaticamente(c);
           } }), control.signal);
         } catch (error) {
           if (t.enviado || control.signal.aborted || !['sesion_visible_fallida', 'ia_no_disponible', 'sesion_visible_no_reanudable', 'carpeta_sin_confianza', 'guardia_no_disponible'].includes(codigo(error))) throw error;
           if (c.jobId) pararTurno(c, false, false);
-          // Una sesión visible jamás se reanuda con -p. El respaldo recibe un id nuevo.
-          c.modoSesion = 'panel'; c.sesion = crypto.randomUUID(); c.confianzaPendiente = codigo(error) === 'carpeta_sin_confianza'; guardar();
+          // Una sesión visible jamás se reanuda con -p. El respaldo recibe un id nuevo, que solo se queda
+          // con la conversación si era su primer turno. La que empezó en el panel sigue allí con su sesión.
+          const dePanel = c.desdePanel, sesion = dePanel ? c.sesion : crypto.randomUUID();
+          if (nueva || dePanel) { c.modoSesion = 'panel'; c.sesion = sesion; c.desdePanel = false; }
+          c.confianzaPendiente = codigo(error) === 'carpeta_sin_confianza'; guardar();
           avisar(c.confianzaPendiente ? AVISO_CONFIANZA : 'La sesión visible no está disponible. El mensaje se analiza en el panel.');
-          resultado = await cancelable(conector.turno({ ...opciones, nueva: true, sesion: c.sesion }), control.signal);
-          mostrarAutomaticamente(c);
+          resultado = await cancelable(conector.turno({ ...opciones, nueva: !dePanel, sesion }), control.signal);
+          if (c.modoSesion === 'panel') mostrarAutomaticamente(c);
+          else await notificar(e.aviso);
         }
       } else {
         resultado = await cancelable(conector.turno(opciones), control.signal);
@@ -686,10 +723,13 @@ export function crearAsistente({ home = homeDefecto(), conectores = CONECTORES, 
       // La entrega se persiste antes de retirar el turno. Al arrancar se reconcilia
       // por id de turno, incluso si el proceso cayó entre las dos escrituras.
       anotarAnalisis(c, analisis);
-      if (sinSesionViva) c.entradasEntregadas = [...new Set([...entregadas, ...nuevasEntradas.map(e => e.id)])];
+      if (sinSesionViva) c.entradasEntregadas = [...new Set([...entregadas, ...historial.map(e => e.id), ...nuevasEntradas.map(e => e.id)])];
       c.turno = null; c.estado = c.cola.length ? 'en_cola' : 'lista'; guardar();
+      mostrarApp = Boolean(resultado.app);
     } catch (error) {
       if (parado || control.signal.aborted || !abierta(c)) return;
+      // La sesión guardada ya no existe en su IA: la conversación sigue con otra.
+      if (SIN_SESION_VIVA.has(c.ia) && codigo(error) === 'sesion_eliminada') { c.sesion = null; c.iniciada = false; c.entradasEntregadas = []; }
       if (vivos.get(c.id)?.visible) pararTurno(c, false, false);
       const reintentar = t.intentos < 2 && !['solo_lectura_no_garantizado', 'aislamiento_no_garantizado', 'ia_version_no_probada'].includes(codigo(error));
       if (reintentar) c.estado = 'en_cola';
@@ -699,15 +739,27 @@ export function crearAsistente({ home = homeDefecto(), conectores = CONECTORES, 
         c.turno = null; c.estado = c.cola.length ? 'en_cola' : 'error';
       }
       guardar();
-    } finally { vivos.delete(c.id); retirarMarca(c, true); }
+    } finally {
+      vivos.delete(c.id); retirarMarca(c, true);
+      if (mostrarApp) mostrarAutomaticamente(c);
+    }
   }
-  // Archivar la sesión en la app de Claude deja de seguir el chat y apaga la sesión.
+  // Archivar la sesión en la app de Claude deja de seguir el chat y apaga la sesión. Eliminarla, además, la descarta.
   function revisarArchivadas() {
     if (reloj() < revision) return;
     revision = reloj() + T.archivoMs;
+    if (reloj() - conservadas >= DIA) {
+      conservadas = reloj();
+      for (const c of e.conversaciones) if (c.iniciada && c.sesion && !c.eliminada) seguro(() => conectores[c.ia]?.conservar?.(opcionesSesion(c)));
+    }
     for (const c of e.conversaciones) {
       const conector = conectores[c.ia];
-      if (c.modoSesion !== 'visible' || !c.jobId || !conector?.archivada || reloj() - Date.parse(c.creada) >= 7 * DIA) continue;
+      if (c.eliminada || c.modoSesion !== 'visible' || !c.jobId || !conector?.archivada || reloj() - Date.parse(c.ultima) >= 7 * DIA) continue;
+      if (!vivos.has(c.id) && seguro(() => conector.eliminada?.(opcionesSesion(c)))) {
+        c.eliminada = true;
+        if (c.cerradaManual) guardar(); else seguimiento('cerrar', c.id);
+        continue;
+      }
       const cuando = seguro(() => conector.archivada(opcionesSesion(c)));
       if (!cuando || cuando <= Math.max(c.archivada || 0, Date.parse(c.reabiertaDesde || c.creada))) continue;
       c.archivada = cuando;

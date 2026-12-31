@@ -108,8 +108,8 @@ solo responde a tus contactos y no atiende grupos; ambas cosas se cambian en el 
 Escribe `@nombre` en un mensaje para abrir una conversación de análisis. Los
 siguientes mensajes pueden seguir entrando en esa conversación sin repetir la
 mención. La conversación permanece activa hasta dos horas sin mensajes o doce
-horas en total. Si la persona vuelve a llamar otro día, la conversación nueva
-recibe los mensajes anteriores de ese chat y lo que ya se analizó en él.
+horas en total. Si la persona vuelve a llamar otro día, se retoma la
+misma conversación, con lo que se habló en ese chat mientras tanto.
 
 El asistente está apagado de fábrica. Se activa desde el panel, en
 *“Asistente”* y luego *“Configuración”*, o con `btochasqui asistente activar` en una
@@ -124,7 +124,8 @@ la mención debe ser exacta.
 Puedes elegir *“Claude Code”*, *“Codex”* (0.180.0 o posterior) o *“DeepSeek por
 OpenCode”* (OpenCode 2). Hermes y Antigravity todavía no están disponibles.
 Cambia la IA en el panel o con `btochasqui asistente ia claude-code`, `codex` o
-`deepseek`. El cambio solo afecta a conversaciones nuevas.
+`deepseek`. El cambio solo afecta a los chats que aún no tienen
+conversación: los demás siguen con la IA que los empezó.
 
 Con Codex y DeepSeek, el análisis se ve en el panel. Al terminar puedes
 continuar la conversación en la terminal con *“Continuar”*: Codex queda en solo
@@ -134,6 +135,13 @@ puede saber que la estás usando. En Windows, OpenCode se ve solo en el panel.
 DeepSeek usa la cuenta que tengas en OpenCode; el modelo se escribe como
 `proveedor/modelo` y por defecto es `deepseek/deepseek-flash`.
 
+Cada chat tiene una sola sesión, para siempre: la primera que se abrió. Otra mención
+la retoma aunque esté cerrada o archivada y haya pasado un mes, y le entrega lo que se
+habló mientras tanto. Solo se abre otra si eliminas la sesión, o si su IA ya no está
+instalada. Si la tienes abierta en la aplicación de Claude, los mensajes esperan a que
+lleve un minuto quieta; después de cada análisis vuelve a abrirse allí, según lo que
+elegiste para abrir la vista.
+
 La sesión puede verse en tres lugares:
 
 - la aplicación de escritorio de Claude;
@@ -142,7 +150,7 @@ La sesión puede verse en tres lugares:
 
 El panel también lista siempre todas las conversaciones y permite abrirlas,
 detenerlas o dejar de seguirlas. Si archivas la sesión en la aplicación de Claude,
-BtoChasqui la apaga y deja de seguir ese chat hasta otra mención. Puedes elegir la vista al activar el asistente
+BtoChasqui la apaga y deja de seguir ese chat hasta otra mención, que la desarchiva y sigue en ella. Puedes elegir la vista al activar el asistente
 desde el terminal con una pregunta de configuración, o cambiarla desde el panel
 con **Dónde ver la conversación**. Con `btochasqui asistente vista app`,
 `btochasqui asistente vista terminal` o `btochasqui asistente vista panel`
@@ -161,8 +169,8 @@ tú escribas en la sesión. Ten en cuenta:
   revísalo antes de aprobarlo;
 - funciona con Claude Code en la aplicación o la terminal, no en el panel ni con
   Codex o DeepSeek;
-- al encenderlo rige desde la próxima conversación; `btochasqui asistente recursos no`
-  lo apaga desde el próximo mensaje.
+- al encenderlo rige desde la próxima mención de cada chat; `btochasqui asistente recursos no`
+  lo apaga desde el próximo mensaje, pero la sesión recuerda lo que ya leyó.
 
 Si falta Claude Code, el panel o la activación por terminal indican dónde
 descargarlo y no lo instalan por su cuenta. Si falta la aplicación elegida, el
@@ -179,14 +187,14 @@ se espera, el análisis puede seguir visible en el panel.
 Deja de seguir una conversación con *“Dejar de seguir”* en el panel o con
 `btochasqui asistente cerrar <id>`. También puedes pedirlo en la sesión visible
 si el dueño se lo indica a Claude. Los mensajes posteriores no entran en esa
-conversación y una nueva mención abre otra. La sesión visible no se cierra:
+conversación hasta una nueva mención, que la retoma. La sesión visible no se cierra:
 puedes seguir usándola manualmente.
 
 Para retomar, usa *“Retomar”* en el panel o
 `btochasqui asistente reabrir <id>`. Solo el dueño puede cerrar o retomar.
-Una mención o un mensaje recibido por WhatsApp nunca decide por sí mismo
-cualquiera de las dos acciones. Si hay una conversación más nueva del mismo chat,
-no se puede retomar una conversación anterior.
+Aparte de una mención nueva de alguien a quien se lo permites, ningún mensaje recibido
+por WhatsApp decide cualquiera de las dos acciones. Si el mismo chat tiene otra
+conversación abierta, primero hay que dejar de seguirla.
 
 ### Seguridad
 
@@ -278,7 +286,7 @@ Quita el arranque automático y la orden `btochasqui`. **No borra tus datos**
 
 ## Estado
 
-- Versión 0.8.0, en desarrollo.
+- Versión 0.9.0, en desarrollo.
 - Probado en macOS (Apple Silicon). Linux (deb) probado en contenedor y motor de
   Windows probado en una VM; los instaladores no van firmados.
 

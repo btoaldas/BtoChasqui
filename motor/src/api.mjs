@@ -70,7 +70,7 @@ const ESTADO_POR_CODIGO = {
   // Baileys (006): el ajuste manda, y una a la vez; el manifiesto roto no es lo mismo que no haberlo podido leer.
   actualizacion_desactivada: 403, actualizacion_en_curso: 409, actualizacion_requiere_conexion: 409, no_hay_anterior: 409,
   servicio_detenido: 503,
-  conversacion_mas_nueva: 409,
+  conversacion_mas_nueva: 409, sesion_eliminada: 409,
   manifiesto_invalido: 502, manifiesto_no_disponible: 503, novedades_no_disponibles: 502,
   no_existe: 404, archivo_no_existe: 404, contacto_no_encontrado: 404, contacto_no_existe: 404,
   adjunto_demasiado_grande: 413,

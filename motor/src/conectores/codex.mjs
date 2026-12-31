@@ -1,7 +1,10 @@
 // Codex sin herramientas. El hilo real llega por JSONL; el contexto, por stdin.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { buscarBinario, leerVersion, ejecutarJsonl } from './claude-code.mjs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { buscarBinario, leerVersion, ejecutarJsonl, entorno, entradaCli } from './claude-code.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const idValido = id => typeof id === 'string' && UUID.test(id) && !/[\r\n]/.test(id);
@@ -36,7 +39,30 @@ function imagenValidada(carpeta, nombre) {
   } catch { throw new Error('adjunto_invalido'); }
 }
 
-export async function turno({ carpeta, sesion, nueva, texto, modelo = '', imagenes = [], señal,
+// Dónde está guardado el hilo: null si no se puede saber.
+function estadoHilo(sesion, raiz) {
+  const tiene = d => fs.readdirSync(path.join(raiz, d), { recursive: true }).some(n => String(n).includes(sesion));
+  try { if (tiene('sessions')) return 'activo'; } catch { return null; }
+  try { if (tiene('archived_sessions')) return 'archivado'; } catch (e) { if (e.code !== 'ENOENT') return null; }
+  return 'eliminado';
+}
+// Un hilo archivado se desarchiva y continúa. Solo si ya no existe se avisa para empezar otro.
+export async function turno(entrada) {
+  try { return await turnoUnico(entrada); }
+  catch (error) {
+    if (entrada.nueva || !['turno_fallido', 'sesion_invalida'].includes(error.message)) throw error;
+    const estado = estadoHilo(entrada.sesion, entrada.raizCodex || path.join(os.homedir(), '.codex'));
+    if (estado === 'eliminado') throw new Error('sesion_eliminada');
+    if (estado !== 'archivado') throw error;
+    const orden = entradaCli(entrada.binario || buscarBinario('codex'), ['unarchive', entrada.sesion]);
+    try {
+      await promisify(execFile)(orden.archivo, orden.args, { cwd: entrada.carpeta, env: entorno(), shell: false,
+        windowsHide: true, timeout: 30000, signal: entrada.señal });
+    } catch { throw new Error(entrada.señal?.aborted ? 'turno_cancelado' : 'sesion_archivada'); }
+    return turnoUnico(entrada);
+  }
+}
+async function turnoUnico({ carpeta, sesion, nueva, texto, modelo = '', imagenes = [], señal,
   binario = buscarBinario('codex'), tiempoMaximoMs = 600000, alSesion }) {
   if (!binario) throw new Error('ia_no_disponible');
   if (señal?.aborted) throw new Error('turno_cancelado');

@@ -254,12 +254,12 @@ test('T6 OpenCode: la carpeta vacía que él mismo crea no impide continuar; un 
   await assert.rejects(c.turno({ ...o, nueva: false, sesion: 'ses_Prueba123', texto: 'Dato' }), /aislamiento_no_garantizado/);
 });
 
-async function abrir(t, { ajustes = {}, home = tmp(), conectar, otrosConectores = {}, ...opciones } = {}) {
+async function abrir(t, { ajustes = {}, home = tmp(), conectar, eliminada, otrosConectores = {}, ...opciones } = {}) {
   const { crearAsistente } = await import('../src/asistente.mjs');
   d.prepararHome(home);
   d.guardarConfig({ asistente: { activo: true, nombre: 'Claudia', quien: 'todos', vista: 'panel', abrir: 'nunca', avisar: false, ...ajustes } }, home);
   const llamadas = [];
-  const conector = { detectar: () => ({ id: 'claude-code', nombre: 'Claude Code', disponible: true, motivo: '' }),
+  const conector = { detectar: () => ({ id: 'claude-code', nombre: 'Claude Code', disponible: true, motivo: '' }), eliminada,
     turno: async entrada => { llamadas.push(entrada); return conectar ? conectar(entrada) : { texto: 'Análisis ficticio\n<borrador>\nRespuesta sugerida\n</borrador>' }; } };
   const a = crearAsistente({ home, conectores: { 'claude-code': conector, ...otrosConectores },
     tiempos: { silencioMs: 15, rafagaMs: 60, sondeoMs: 5 }, ...opciones });
@@ -354,11 +354,12 @@ test('CA-14 RF-10: cierre, omitidos, nueva mención y reapertura sin recuperar m
   await esperar(() => a.estado().conversaciones[0].estado === 'lista');
   a.cerrarConversacion(id); await dormir(3);
   await recibir(mensaje('@Claudia otro tema'));
-  assert.equal(a.estado().conversaciones.length, 2);
-  assert.throws(() => a.reabrirConversacion(id), /conversacion_mas_nueva/);
+  await esperar(() => llamadas.length === 2 && a.estado().conversaciones[0].estado === 'lista');
+  assert.deepEqual(a.estado().conversaciones.map(c => c.id), [id]);
+  assert.equal(llamadas[1].texto.includes('@Claudia ayuda'), false, 'lo omitido al cerrar sigue omitido');
   await a.detener();
   const reiniciado = await abrir(t, { home }); await dormir(40);
-  assert.equal(reiniciado.a.estado().conversaciones.length, 2);
+  assert.deepEqual(reiniciado.a.estado().conversaciones.map(c => c.id), [id]);
 });
 
 test('CA-11: cadena app, terminal, panel conserva análisis y avisa; cierre no detiene la sesión visible', async t => {
@@ -533,7 +534,8 @@ test('CA-06 G-02: análisis separado del borrador y trabajo siempre pendiente', 
 });
 
 test('RF-05: otra mención del mismo chat recibe lo ya analizado; otro chat, no', async t => {
-  const { a, llamadas, recibir } = await abrir(t);
+  // Eliminada la primera sesión, la nueva empieza con lo que aquella concluyó.
+  const { a, llamadas, recibir } = await abrir(t, { eliminada: () => true });
   const lista = n => esperar(() => a.estado().conversaciones.filter(c => c.estado === 'lista').length === n);
   await recibir(mensaje()); await lista(1);
   assert.deepEqual(lineas(path.join(llamadas[0].carpeta, 'anteriores.jsonl')), []);
@@ -665,7 +667,8 @@ test('RF-04: vence a las 2 h sin mensajes o 12 h totales', async t => {
   await recibir(mensaje('ya sin mención')); assert.equal(a.estado().conversaciones[0].estado, 'cerrada');
   await recibir(mensaje());
   for (let i = 0; i < 12; i++) { ahora += 3600000; await recibir(mensaje('contexto', { fromMe: true })); }
-  a.actualizar(); assert.equal(a.estado().conversaciones[1].estado, 'cerrada');
+  a.actualizar(); assert.equal(a.estado().conversaciones[0].estado, 'cerrada');
+  assert.equal(a.estado().conversaciones.length, 1);
 });
 
 test('CA-09: recupera la cola y mensajes recientes, no repite análisis entregados ni lo anterior al encendido', async t => {
@@ -838,7 +841,7 @@ test('ronda 3 A: falta de confianza conserva el análisis en panel y explica có
   assert.match(a.detalle(a.estado().conversaciones[0].id).entradas.find(e => e.tipo === 'analisis').texto, /conservado/);
 });
 
-test('ronda 3 B: la sesión visible usa la libreta y un título con contacto limpio y fecha', async t => {
+test('ronda 3 B: la sesión visible usa la libreta y un título con contacto limpio, sin fecha', async t => {
   const conector = await import('../src/conectores/claude-code.mjs');
   for (const libreta of [true, false]) {
     const falso = visibleFalso(tmp()), nombre = (libreta ? 'Ána / $(orden) ' : 'Público ; `orden` ') + 'Apellido '.repeat(8);
@@ -850,9 +853,9 @@ test('ronda 3 B: la sesión visible usa la libreta y un título con contacto lim
     } });
     await recibir(mensaje('@Claudia', { pushName: libreta ? 'Nombre público distinto' : nombre }));
     await esperar(() => a.estado().conversaciones[0]?.estado === 'lista');
-    const c = a.estado().conversaciones[0], fecha = new Date(c.creada), dos = n => String(n).padStart(2, '0');
+    const c = a.estado().conversaciones[0];
     const limpio = [...nombre.normalize('NFC').replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/ +/g, ' ').trim()].slice(0, 40).join('').trim();
-    const titulo = `WhatsApp · ${limpio} · ${dos(fecha.getDate())}/${dos(fecha.getMonth() + 1)} ${dos(fecha.getHours())}:${dos(fecha.getMinutes())}`;
+    const titulo = `WhatsApp · ${limpio}`;
     const args = lineas(path.join(d.rutas(h).asistente, c.id, 'llamadas.jsonl'))[0].args;
     assert.equal(args[args.indexOf('--name') + 1], titulo);
     assert.equal(args[args.indexOf('--remote-control') + 1], titulo);
@@ -988,11 +991,13 @@ fs.appendFileSync(path.join(cwd,'llamadas.jsonl'),JSON.stringify({args,entrada})
 const procesos=path.join(raiz,'sessions'); fs.mkdirSync(procesos,{recursive:true});
 const archivo=path.join(procesos,'proceso.json');
 let p; try{p=JSON.parse(fs.readFileSync(archivo));}catch{}
+if(args[0]==='stop'){p.pid=0;fs.writeFileSync(archivo,JSON.stringify(p));process.exit(0);}
+if(args[0]==='rm'){fs.rmSync(path.join(raiz,'jobs',args[1]),{recursive:true});process.exit(0);}
 if(args.includes('--bg')) {
  const sesion=args.includes('--resume')?args[args.indexOf('--resume')+1]:${JSON.stringify(sesionReal)} || args[args.indexOf('--session-id')+1];
  p={sessionId:sesion,jobId:${JSON.stringify(jobId)} || sesion.slice(0,8),bridgeSessionId:'session_Prueba123',pid:${process.pid},status:'idle',messagingSocketPath:path.join(raiz,'puente.sock')};
  fs.mkdirSync(path.join(raiz,'jobs',p.jobId),{recursive:true});
- if(!args.includes('--resume')) fs.writeFileSync(path.join(raiz,'jobs',p.jobId,'state.json'),JSON.stringify({respawnFlags:args.slice(0,args.indexOf('--'))}));
+ if(args.includes('--settings')) fs.writeFileSync(path.join(raiz,'jobs',p.jobId,'state.json'),JSON.stringify({respawnFlags:args.slice(0,args.indexOf('--'))}));
  fs.writeFileSync(archivo,JSON.stringify(p)); console.log('backgrounded · '+p.jobId);
 }
 const trans=path.join(raiz,'projects',cwd.replace(/[^A-Za-z0-9]/g,'-')); fs.mkdirSync(trans,{recursive:true});
@@ -1065,7 +1070,8 @@ test('RF-11: archivar cierra el seguimiento, apaga la sesión una vez y espera o
   a.reabrirConversacion(id); await dormir(30);
   assert.equal(a.estado().conversaciones[0].estado, 'lista', 'reabrir no se deshace por el archivado ya atendido');
   a.cerrarConversacion(id); await dormir(3); archivo = null;
-  await recibir(mensaje('@Claudia otra cosa')); assert.equal(a.estado().conversaciones.length, 2);
+  await recibir(mensaje('@Claudia otra cosa'));
+  assert.equal(a.estado().conversaciones.length, 1); assert.notEqual(a.estado().conversaciones[0].estado, 'cerrada');
 });
 
 test('RF-11: solo cuenta el aviso de archivado de Claude Code, no un corte ni el texto de un tercero', async () => {
@@ -1391,7 +1397,7 @@ test('ronda 4 P5: transcripción fuerza el formato del video y limita ffmpeg a f
 test('RF-12: apagada de fábrica; encender rige en la conversación nueva y apagar en el turno siguiente', async t => {
   assert.equal(d.CONFIG_DEFECTO.asistente.recursos, false);
   const vistos = [];
-  const conector = { detectar: () => ({ disponible: true }), ocupada: () => false, turnoVisible: async o => {
+  const conector = { detectar: () => ({ disponible: true }), ocupada: () => false, eliminada: () => true, turnoVisible: async o => {
     vistos.push([o.recursos, JSON.parse(fs.readFileSync(o.archivoTurno, 'utf8')).recursos, /consultar sus recursos/.test(o.texto),
       lineas(path.join(o.carpeta, 'anteriores.jsonl')).length]);
     await o.alAbrir({ sesion: o.sesion, jobId: o.sesion.slice(0, 8), puente: 'session_Prueba123' }); return { texto: 'Análisis' };
@@ -1423,4 +1429,185 @@ test('RF-12: si la sesión visible falla, lo que siga en el panel conserva la ma
   await recibir(mensaje()); await esperar(() => a.estado().conversaciones[0]?.estado === 'lista');
   const analisis = lineas(path.join(home, 'asistente', `${a.estado().conversaciones[0].id}.analisis.jsonl`));
   assert.equal(analisis.at(-1).recursos, true);
+});
+
+// RF-13: una sola sesión por chat, para siempre.
+const estadoDe = home => JSON.parse(fs.readFileSync(path.join(d.rutas(home).asistente, 'estado.json'))).conversaciones;
+const lista = a => a.estado().conversaciones.at(-1)?.estado === 'lista';
+
+test('RF-13: otra mención, aun un mes después, retoma la misma sesión con lo hablado entretanto', async t => {
+  let ahora = Date.now() - 40 * 86400000;
+  const { a, home, llamadas, recibir } = await abrir(t, { reloj: () => ahora });
+  const enviar = (texto, extra) => recibir(mensaje(texto, { ts: new Date(ahora).toISOString(), ...extra }));
+  d.guardarConfig({ asistente: { activo: false } }, home); a.actualizar();
+  d.guardarConfig({ asistente: { activo: true } }, home); a.actualizar();
+  await enviar('@Claudia primera'); ahora += 100; await esperar(() => llamadas.length === 1 && lista(a));
+  const id = a.estado().conversaciones[0].id;
+  ahora += 30 * 86400000; a.actualizar();
+  assert.equal(a.estado().conversaciones[0].estado, 'cerrada');
+  await enviar('SIN_MENCION'); ahora += 86400000;
+  await enviar('@Claudia segunda', { ts: new Date(ahora - 900).toISOString() }); ahora += 100; await esperar(() => llamadas.length === 2 && lista(a));
+  assert.deepEqual(a.estado().conversaciones.map(c => c.id), [id]);
+  assert.equal(llamadas[1].sesion, llamadas[0].sesion); assert.equal(llamadas[1].nueva, false);
+  assert.deepEqual(lineas(path.join(llamadas[1].carpeta, 'historial.jsonl')).map(x => x.texto), ['@Claudia primera', 'SIN_MENCION']);
+  assert.deepEqual(a.detalle(id).entradas.filter(x => x.tipo === 'mensaje').map(x => x.texto), ['@Claudia primera', '@Claudia segunda']);
+  await enviar('@Claudia', { chat: OTRO }); ahora += 100; await esperar(() => llamadas.length === 3);
+  assert.notEqual(llamadas[2].sesion, llamadas[0].sesion);
+});
+
+test('RF-13: solo si se eliminó la sesión se abre otra, y la eliminada no se retoma', async t => {
+  let borrada = false;
+  const { a, llamadas, recibir } = await abrir(t, { eliminada: () => borrada });
+  await recibir(mensaje()); await esperar(() => lista(a));
+  const id = a.estado().conversaciones[0].id;
+  a.cerrarConversacion(id); await dormir(3); borrada = true;
+  await recibir(mensaje()); await esperar(() => llamadas.length === 2 && lista(a));
+  assert.equal(a.estado().conversaciones.length, 2); assert.notEqual(llamadas[1].sesion, llamadas[0].sesion);
+  a.cerrarConversacion(a.estado().conversaciones[1].id);
+  assert.throws(() => a.reabrirConversacion(id), /sesion_eliminada/);
+});
+
+test('RF-13: eliminar la sesión visible deja de seguir el chat hasta otra mención', async t => {
+  let borrada = false;
+  const { a, recibir } = await abrir(t, { ajustes: { vista: 'app' }, tiempos: { silencioMs: 15, rafagaMs: 60, sondeoMs: 5, archivoMs: 5 },
+    otrosConectores: { 'claude-code': { detectar: () => ({ disponible: true }), ocupada: () => false, archivada: () => null, eliminada: () => borrada,
+      turnoVisible: async o => { await o.alAbrir({ sesion: o.sesion, jobId: '0badcafe', puente: 'session_Prueba123' }); return { texto: 'Analizado' }; } } } });
+  await recibir(mensaje()); await esperar(() => lista(a));
+  borrada = true; await esperar(() => a.estado().conversaciones[0].estado === 'cerrada');
+  await recibir(mensaje('sin mención')); assert.equal(a.estado().conversaciones.length, 1);
+  await recibir(mensaje()); assert.equal(a.estado().conversaciones.length, 2);
+});
+
+test('RF-13: Codex y OpenCode siguen con otro hilo solo cuando el suyo ya no existe', async t => {
+  const turnos = [], hilos = [crypto.randomUUID(), crypto.randomUUID()]; let falta = false;
+  const { a, home, recibir } = await abrir(t, { ajustes: { ia: 'codex' }, otrosConectores: { codex: { detectar: () => ({ disponible: true }),
+    turno: async o => { turnos.push(o); if (falta && !o.nueva) throw new Error('sesion_eliminada'); o.alSesion(hilos[falta ? 1 : 0]); return { texto: 'Visto' }; } } } });
+  await recibir(mensaje('PRIMERO @Claudia')); await esperar(() => lista(a));
+  falta = true; await recibir(mensaje('SEGUNDO')); await esperar(() => turnos.length === 3 && lista(a));
+  assert.deepEqual(turnos.map(x => x.nueva), [true, false, true]);
+  assert.match(turnos[2].texto, /PRIMERO/); assert.match(turnos[2].texto, /ANALISIS_ANTERIORES_JSON[\s\S]*Visto/);
+  assert.equal(estadoDe(home)[0].sesion, hilos[1]);
+});
+
+test('RF-13 Codex: un hilo archivado se desarchiva y continúa; uno inexistente se distingue', async () => {
+  const c = await import('../src/conectores/codex.mjs'), sesion = crypto.randomUUID(), dir = tmp(), raizCodex = path.join(dir, 'cuenta');
+  const carpeta = path.join(dir, 'chat'), binario = path.join(dir, 'codex.cjs'), nombre = `rollout-prueba-${sesion}.jsonl`;
+  for (const x of ['sessions/2026/01/02', 'archived_sessions']) fs.mkdirSync(path.join(raizCodex, x), { recursive: true });
+  fs.mkdirSync(carpeta);
+  fs.writeFileSync(binario, `const fs = require('node:fs'), a = process.argv.slice(2), raiz = ${JSON.stringify(raizCodex)}, n = ${JSON.stringify(nombre)};
+if (a[0] === '--version') console.log('codex-cli 0.180.0');
+else if (a[0] === 'unarchive') fs.renameSync(raiz + '/archived_sessions/' + n, raiz + '/sessions/2026/01/02/' + n);
+else if (!fs.existsSync(raiz + '/sessions/2026/01/02/' + n)) process.exitCode = 1;
+else for (const e of [{ type: 'thread.started', thread_id: ${JSON.stringify(sesion)} }, { type: 'item.completed', item: { type: 'agent_message', text: 'Sigue' } }, { type: 'turn.completed' }]) console.log(JSON.stringify(e));
+`);
+  const o = { carpeta, binario, raizCodex, sesion, nueva: false, texto: 'Dato' };
+  await assert.rejects(c.turno(o), /sesion_eliminada/);
+  fs.writeFileSync(path.join(raizCodex, 'archived_sessions', nombre), '');
+  assert.equal((await c.turno(o)).texto, 'Sigue');
+});
+
+function sesionVisible() {
+  const dir = tmp(), falso = visibleFalso(dir), raizApp = path.join(dir, 'app'), fichas = path.join(raizApp, 'claude-code-sessions', 'cuenta', 'org');
+  fs.mkdirSync(fichas, { recursive: true });
+  const o = { ...falso, raizApp }, proceso = path.join(o.raizClaude, 'sessions', 'proceso.json');
+  return { o, fichas, proceso, trans: path.join(o.raizClaude, 'projects', fs.realpathSync(o.carpeta).replace(/[^A-Za-z0-9]/g, '-')),
+    turno: (c, extra) => c.turnoVisible({ ...o, turno: crypto.randomUUID(), texto: 'Dato', nueva: false, ...extra }),
+    llamadas: () => lineas(path.join(o.carpeta, 'llamadas.jsonl')).map(l => l.args),
+    apagar: () => { const p = JSON.parse(fs.readFileSync(proceso)); p.pid = 0; fs.writeFileSync(proceso, JSON.stringify(p)); } };
+}
+
+test('RF-13: sin su trabajo de segundo plano, la misma sesión se retoma con todas sus protecciones', async () => {
+  const c = await import('../src/conectores/claude-code.mjs'), s = sesionVisible();
+  const primera = await s.turno(c, { nueva: true }); s.apagar();
+  fs.renameSync(path.join(s.o.raizClaude, 'jobs', primera.jobId), path.join(s.o.raizClaude, 'retirado'));
+  assert.equal((await s.turno(c)).sesion, primera.sesion);
+  const args = s.llamadas().at(-1);
+  assert.deepEqual(args.slice(0, 3), ['--bg', '--resume', primera.sesion]);
+  assert.match(args[args.indexOf('--settings') + 1], /guardia-claude\.mjs/); assert.ok(args.includes('--strict-mcp-config'));
+});
+
+test('RF-13: la que siguió en la aplicación, aunque esté archivada, continúa con su id vigente y vuelve allí', async () => {
+  const c = await import('../src/conectores/claude-code.mjs'), s = sesionVisible(), otra = crypto.randomUUID();
+  const { sesion } = await s.turno(c, { nueva: true }); s.apagar();
+  fs.copyFileSync(path.join(s.trans, `${sesion}.jsonl`), path.join(s.trans, `${otra}.jsonl`));
+  fs.writeFileSync(path.join(s.fichas, `local_${sesion}.json`), JSON.stringify({ isArchived: true, archiveSetAtMs: 5, cliSessionId: otra, title: '--dangerously-skip-permissions\nTítulo del dueño' }));
+  let abierta; const r = await s.turno(c, { vista: 'app', alAbrir: m => { abierta = m; } });
+  assert.equal(r.sesion, otra); assert.equal(r.app, sesion); assert.equal(abierta.app, sesion);
+  const args = s.llamadas().find(a => a.includes('--resume'));
+  assert.equal(args[args.indexOf('--resume') + 1], otra); assert.equal(args[args.indexOf('--name') + 1], 'dangerously-skip-permissions Título del dueño');
+  assert.equal(args.some(x => x.startsWith('--dangerously')), false);
+  assert.equal(s.llamadas().at(-1)[0], 'stop', 'la deja libre para la aplicación');
+  assert.equal(c.archivada({ ...s.o, sesion: otra }), 5, 'la ficha se sigue encontrando con el id vigente');
+  assert.equal(c.eliminada({ ...s.o, sesion: otra }), false);
+  fs.writeFileSync(path.join(s.fichas, `deleted_${sesion}`), '');
+  assert.equal(c.eliminada({ ...s.o, sesion: otra }), true);
+});
+
+test('RF-13: no toma la sesión que el dueño usa en la aplicación; quieta, la libera antes de continuar', async () => {
+  const c = await import('../src/conectores/claude-code.mjs'), s = sesionVisible();
+  const { sesion } = await s.turno(c, { nueva: true }); s.apagar();
+  const app = path.join(s.o.raizClaude, 'sessions', 'app.json');
+  const poner = extra => fs.writeFileSync(app, JSON.stringify({ pid: process.pid, sessionId: sesion, entrypoint: 'claude-desktop', kind: 'interactive', status: 'idle', ...extra }));
+  for (const uso of [{ status: 'busy' }, { promptedAt: 1, statusUpdatedAt: Date.now() }]) {
+    poner(uso); assert.equal(c.ocupada({ ...s.o, sesion }), true);
+    await assert.rejects(s.turno(c), /sesion_ocupada/);
+  }
+  poner({ promptedAt: 1, statusUpdatedAt: Date.now() - 120000 }); assert.equal(c.ocupada({ ...s.o, sesion }), false);
+  const señales = [];
+  assert.equal((await s.turno(c, { matar: (pid, x) => { señales.push(x); fs.unlinkSync(app); } })).sesion, sesion);
+  assert.deepEqual(señales, ['SIGINT']);
+});
+
+test('RF-13: eliminada si no queda la conversación; conservar evita que Claude Code la borre por antigua', async () => {
+  const c = await import('../src/conectores/claude-code.mjs'), s = sesionVisible();
+  const { sesion } = await s.turno(c, { nueva: true }), archivo = path.join(s.trans, `${sesion}.jsonl`); s.apagar();
+  fs.utimesSync(archivo, 1, 1); c.conservar({ ...s.o, sesion });
+  assert.ok(Date.now() - fs.statSync(archivo).mtimeMs < 60000);
+  assert.equal(c.eliminada({ ...s.o, sesion }), false);
+  fs.renameSync(archivo, `${archivo}.aparte`); assert.equal(c.eliminada({ ...s.o, sesion }), true);
+  c.conservar({ ...s.o, sesion });
+});
+
+test('RF-13 RF-12: al encender los recursos, la sesión se relanza una vez con sus conectores', async () => {
+  const c = await import('../src/conectores/claude-code.mjs'), s = sesionVisible();
+  const { sesion } = await s.turno(c, { nueva: true }); s.apagar();
+  assert.equal((await s.turno(c, { recursos: true })).sesion, sesion);
+  const [, rm, relanzada] = s.llamadas();
+  assert.equal(rm[0], 'rm'); assert.equal(relanzada[relanzada.indexOf('--resume') + 1], sesion);
+  assert.equal(relanzada.includes('--strict-mcp-config'), false); assert.ok(relanzada.includes('--settings'));
+});
+
+test('RF-13: si no se puede retomar la visible, el panel analiza aparte sin reemplazarla', async t => {
+  let falla = false; const visibles = [];
+  const { a, home, llamadas, recibir } = await abrir(t, { ajustes: { vista: 'app' }, otrosConectores: { 'claude-code': { detectar: () => ({ disponible: true }),
+    turnoVisible: async o => { visibles.push(o.sesion); if (falla) throw new Error('sesion_visible_no_reanudable');
+      await o.alAbrir({ sesion: o.sesion, jobId: '0badcafe', puente: 'session_Prueba123' }); return { texto: 'Visible' }; },
+    turno: async o => { llamadas.push(o); return { texto: 'Aparte' }; } } } });
+  await recibir(mensaje()); await esperar(() => lista(a));
+  falla = true; await recibir(mensaje('otro')); await esperar(() => llamadas.length === 1 && lista(a));
+  assert.equal(llamadas[0].nueva, true); assert.notEqual(llamadas[0].sesion, visibles[0]);
+  assert.equal(estadoDe(home)[0].sesion, visibles[0]);
+  falla = false; await recibir(mensaje('otro más')); await esperar(() => visibles.length === 3 && lista(a));
+  assert.equal(visibles[2], visibles[0]);
+});
+
+test('RF-13: la que está en la aplicación se vuelve a mostrar al terminar cada turno, con su enlace propio', async t => {
+  const abiertas = []; let turnos = 0;
+  const { a, recibir } = await abrir(t, { ajustes: { vista: 'app', abrir: 'siempre' }, vistas: { detectar: () => ({}),
+    abrir: async o => { abiertas.push([turnos, o.app]); return { vista: o.vista }; } },
+  otrosConectores: { 'claude-code': { detectar: () => ({ disponible: true }), turnoVisible: async o => {
+    const app = o.nueva ? {} : { app: o.sesion };
+    await o.alAbrir({ sesion: o.sesion, jobId: '0badcafe', puente: 'session_Prueba123', ...app }); await dormir(20); turnos++;
+    return { texto: 'Analizado', ...app }; } } } });
+  await recibir(mensaje()); await esperar(() => turnos === 1 && lista(a));
+  for (const n of [2, 3]) { await recibir(mensaje('más')); await esperar(() => turnos === n && abiertas.length === n); }
+  assert.deepEqual(abiertas.map(x => x[0]), [0, 2, 3]); assert.equal(abiertas[0][1] ?? null, null); assert.ok(abiertas[2][1]);
+});
+
+test('RF-13: el enlace de la aplicación usa el id de la sesión y rechaza otro texto', async () => {
+  const { crearVistas } = await import('../src/vistas.mjs'), enlaces = [], id = crypto.randomUUID();
+  const v = crearVistas({ plataforma: 'darwin', existe: () => true, buscar: () => '/x', ejecutar: async (b, a) => { enlaces.push(a[0]); } });
+  const o = { vista: 'app', ia: 'claude-code', sesion: id, carpeta: '/x' };
+  await v.abrir({ ...o, app: id }); assert.deepEqual(enlaces, [`claude://resume?session=${id}`]);
+  await assert.rejects(v.abrir({ ...o, app: 'x&y' }), /id_invalido/);
 });
