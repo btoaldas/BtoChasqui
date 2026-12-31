@@ -289,3 +289,56 @@ test('el servicio, con PATH mínimo, encuentra la IA del usuario antes que una c
   assert.equal(buscarBinario('codex', { PATH: pathDelUsuario(env, process.platform, casa) }), path.join(propia, nombre));
   assert.ok(pathDelUsuario({ PATH: 'C:\\Sistema', APPDATA: 'C:\\Datos' }, 'win32', 'C:\\Yo').startsWith('C:\\Yo\\.local\\bin;'));
 });
+
+test('RF-12: la consulta de recursos lee lo del dueño y nada más, solo con la marca del servicio', () => {
+  const casa = tmp(), datos = path.join(casa, 'datos'), carpeta = path.join(datos, 'asistente', id), transcripciones = path.join(casa, 'transcripciones'), fuera = tmp();
+  const poner = (ruta, texto) => { fs.mkdirSync(path.dirname(ruta), { recursive: true }); fs.writeFileSync(ruta, texto); return ruta; };
+  fs.mkdirSync(carpeta, { recursive: true }); fs.mkdirSync(transcripciones);
+  const nota = poner(path.join(casa, 'notas', 'nota.md'), 'nota'), ajeno = poner(path.join(fuera, 'ajeno.md'), 'ajeno');
+  const skills = path.join(casa, '.claude', 'skills'), cache = path.join(casa, '.claude', 'plugins', 'cache');
+  poner(path.join(skills, 'bueno', 'SKILL.md'), '---\nname: bueno\n---\nlee');
+  poner(path.join(skills, 'orden', 'SKILL.md'), 'hora: !`date`');
+  poner(path.join(skills, 'aparte', 'SKILL.md'), '---\ncontext: fork\n---');
+  poner(path.join(skills, 'citado', 'SKILL.md'), '---\n{"hooks": {}}\n---');
+  poner(path.join(skills, 'partido', 'SKILL.md'), '---\ndescription: |\n  a\n---b\nhooks: {}\n---');
+  const claves = { escapada: '"\\x68ooks": {}', explicita: '? hooks\n: {}', marcada: '!!str hooks: {}', alias: 'b: &a hooks\n*a : {}',
+    fusion: '<<: {"\\x68ooks": {}}', desconocida: 'otra: x', retorno: 'description: a\r"\\x68ooks": {}' };
+  for (const [n, clave] of Object.entries(claves)) poner(path.join(skills, n, 'SKILL.md'), `---\nname: x\n${clave}\n---\n`);
+  for (const [n, antes] of [['comentario', '# x'], ['vacia', '']]) {
+    claves[n] = antes; poner(path.join(skills, n, 'SKILL.md'), `---\n${antes}\n  name: x\n  "\\x68ooks": {}\n---\n`);
+  }
+  poner(path.join(skills, 'abierto', 'SKILL.md'), '---\nname: x');
+  poner(path.join(skills, 'sangrado', 'SKILL.md'), 'x\n  ```!\ndate');
+  poner(path.join(cache, 'tienda', 'mem', '1', 'skills', 'buscar', 'SKILL.md'), 'busca');
+  if (process.platform !== 'win32') fs.symlinkSync(ajeno, path.join(casa, 'enlace.md'));
+  const transcript_path = poner(path.join(transcripciones, `${id}.jsonl`), JSON.stringify({ type: 'user', origin: { kind: 'peer' }, message: { content: 'Aviso' } }) + '\n');
+  const archivoTurno = `${carpeta}.turno.json`;
+  const pasa = (tool_name, tool_input = {}) => evaluarGuardia({ transcript_path, session_id: id, cwd: carpeta, tool_name, tool_input },
+    { carpeta, transcripciones, archivoTurno, casa })?.hookSpecificOutput?.permissionDecision === 'allow';
+  const si = [['Read', { file_path: nota }], ['Grep', { pattern: 'x', path: path.dirname(nota) }], ['Glob', { pattern: '**/*.md', path: path.dirname(nota) }],
+    ['Read', { file_path: path.join(skills, 'bueno', 'SKILL.md') }], ['ToolSearch', { query: 'correo' }], ['Skill', { skill: 'bueno' }], ['Skill', { skill: 'mem:buscar' }],
+    ['mcp__claude_ai_Gmail__search_threads'], ['mcp__plugin_claude-mem_mcp-search__search']];
+  const cerrados = [poner(path.join(casa, '.ssh', 'clave'), 'x'), poner(path.join(casa, 'Library', 'Cookies', 'c'), 'x'),
+    poner(path.join(casa, '.claude', 'otro.json'), 'x'), poner(path.join(casa, 'proyecto', '.env'), 'x'),
+    poner(path.join(casa, 'proyecto', '.git', 'config'), 'x'), poner(path.join(skills, 'bueno', '.env'), 'x'), poner(path.join(datos, 'mensajes.jsonl'), 'x')];
+  const no = [...cerrados.map(f => ['Read', { file_path: f }]), ['Grep', { pattern: 'x', path: casa }], ['Grep', { pattern: 'x', path: path.join(casa, '.ssh') }],
+    ['Read', { file_path: path.join(casa, 'LIBRARY', 'Cookies', 'c') }],
+    ['Read', { file_path: ajeno }], ['Read', { file_path: path.join(casa, 'enlace.md') }], ['Read', { file_path: path.dirname(nota) }],
+    ['Read', { file_path: '\\\\servidor\\dato' }], ['Read', { file_path: `${casa}/../x` }], ['Grep', { pattern: 'x', path: fuera }],
+    ['Glob', { pattern: `${fuera}/*`, path: path.dirname(nota) }], ['Grep', { pattern: 'x', path: path.dirname(nota), glob: '../*' }],
+    ['Skill', { skill: 'orden' }], ['Skill', { skill: 'aparte' }], ['Skill', { skill: 'citado' }], ['Skill', { skill: 'sangrado' }], ['Skill', { skill: 'partido' }], ['Skill', { skill: 'abierto' }], ...Object.keys(claves).map(skill => ['Skill', { skill }]), ['Skill', { skill: 'no-existe' }], ['Skill', { skill: '../bueno' }], ['Skill'],
+    ['Bash', { command: 'date' }], ['Write', { file_path: nota }], ['Edit'], ['Agent'], ['SendMessage'], ['WebSearch'], ['WebFetch'],
+    ['mcp__claude_ai_Gmail__send_message'], ['mcp__claude_ai_Gmail__create_draft'], ['mcp__otro__search_threads']];
+  fs.writeFileSync(archivoTurno, JSON.stringify({ turno: id, recursos: true }));
+  for (const [h, e] of si) assert.equal(pasa(h, e), true, `${h} ${JSON.stringify(e)}`);
+  for (const [h, e] of no) if (e?.file_path !== path.join(casa, 'enlace.md') || process.platform !== 'win32') assert.equal(pasa(h, e), false, `${h} ${JSON.stringify(e)}`);
+  const buscar = glob => evaluarGuardia({ transcript_path, session_id: id, cwd: carpeta, tool_name: 'Grep', tool_input: { pattern: 'x', path: path.dirname(nota), glob } },
+    { carpeta, transcripciones, archivoTurno, casa }).hookSpecificOutput.updatedInput.glob;
+  assert.deepEqual([buscar(), buscar('*.md')], ['!.*', '*.md !.*']);
+  for (const marca of [{ turno: id }, { turno: id, recursos: false }, { turno: id, recursos: 'true' }]) {
+    fs.writeFileSync(archivoTurno, JSON.stringify(marca));
+    for (const [h, e] of si) assert.equal(pasa(h, e), false, `apagada: ${h}`);
+  }
+  fs.writeFileSync(archivoTurno, '{'); assert.equal(pasa(...si[0]), false);
+  fs.unlinkSync(archivoTurno); assert.equal(pasa(...si[0]), false);
+});

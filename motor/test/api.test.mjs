@@ -92,7 +92,7 @@ test('007: cuatro rutas solo panel, estado apagado y borrador pendiente con apro
   ]) assert.equal((await pedir(metodo, camino, { cuerpo })).estado, 403, camino);
   const apagado = await pedir('GET', '/api/asistente', { tipo: 'panel' });
   assert.equal(apagado.estado, 200); assert.equal(apagado.datos.activo, false);
-  assert.deepEqual(Object.keys(apagado.datos).sort(), ['activo', 'nombre', 'ia', 'disponibles', 'conversaciones', 'topes', 'aviso'].sort());
+  assert.deepEqual(Object.keys(apagado.datos).sort(), ['activo', 'nombre', 'ia', 'recursos', 'disponibles', 'conversaciones', 'topes', 'aviso'].sort());
   a = crearAsistente({ home, conectores: { 'claude-code': {
     detectar: () => ({ id: 'claude-code', nombre: 'Ficticia', disponible: true, motivo: '' }),
     turno: async () => ({ texto: 'Análisis ficticio' }),

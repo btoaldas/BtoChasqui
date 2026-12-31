@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-export const VERSION = '0.7.2';
+export const VERSION = '0.8.0';
 const ES_WINDOWS = process.platform === 'win32';
 
 const MOTORES_VALIDOS = Object.freeze(['whisper', 'apple', 'comando']);
@@ -33,7 +33,7 @@ export const CONFIG_DEFECTO = Object.freeze({
   asistente: Object.freeze({
     activo: false, nombre: 'asistente', ia: 'claude-code', modelo: '', quien: 'contactos',
     lista: Object.freeze([]), grupos: false,
-    vista: 'app', siFalta: 'terminal', abrir: 'sin_teclear', avisar: true,
+    vista: 'app', siFalta: 'terminal', abrir: 'sin_teclear', avisar: true, recursos: false,
     acuse: Object.freeze({ activo: false, texto: '' }), conversacionesHora: 12, turnosHora: 30,
   }),
 });
@@ -187,6 +187,7 @@ function validarConfig(c) {
   if (!['terminal', 'panel'].includes(a.siFalta)) invalido('siFalta');
   if (!['siempre', 'sin_teclear', 'nunca'].includes(a.abrir)) invalido('abrir');
   if (typeof a.avisar !== 'boolean') invalido('avisar');
+  if (typeof a.recursos !== 'boolean') invalido('recursos');
   if (typeof a.acuse?.activo !== 'boolean' || typeof a.acuse?.texto !== 'string' || a.acuse.texto.length > 500
       || (a.acuse.activo && !a.acuse.texto.trim())) invalido('acuse');
   for (const campo of ['conversacionesHora', 'turnosHora']) if (!entero(a[campo], 1, 200)) invalido(campo);

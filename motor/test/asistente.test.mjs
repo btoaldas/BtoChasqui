@@ -532,6 +532,19 @@ test('CA-06 G-02: análisis separado del borrador y trabajo siempre pendiente', 
   assert.equal(d.listarBandeja(home).pendientes[0].text, 'Respuesta sugerida');
 });
 
+test('RF-05: otra mención del mismo chat recibe lo ya analizado; otro chat, no', async t => {
+  const { a, llamadas, recibir } = await abrir(t);
+  const lista = n => esperar(() => a.estado().conversaciones.filter(c => c.estado === 'lista').length === n);
+  await recibir(mensaje()); await lista(1);
+  assert.deepEqual(lineas(path.join(llamadas[0].carpeta, 'anteriores.jsonl')), []);
+  a.cerrarConversacion(a.estado().conversaciones[0].id); await dormir(3);
+  await recibir(mensaje('@Claudia ¿y dónde lo abro?')); await esperar(() => llamadas.length === 2);
+  assert.deepEqual(lineas(path.join(llamadas[1].carpeta, 'anteriores.jsonl')).map(x => x.analisis), ['Análisis ficticio']);
+  assert.match(llamadas[1].texto, /anteriores\.jsonl/);
+  await recibir(mensaje('@Claudia hola', { chat: OTRO })); await esperar(() => llamadas.length === 3);
+  assert.deepEqual(lineas(path.join(llamadas[2].carpeta, 'anteriores.jsonl')), []);
+});
+
 test('G-03 G-04 RF-05: archivos solo del mismo chat, 40 del día y 80 de 60 días; instrucciones de terceros son datos', async t => {
   const h = tmp(); d.prepararHome(h);
   const ahora = Date.now(); const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
@@ -1099,6 +1112,7 @@ test('CA-12: sesión visible, entrega confirmada, reintento sin duplicar y reanu
   let llamadas = lineas(path.join(o.carpeta, 'llamadas.jsonl'));
   assert.equal(llamadas.length, 2);
   assert.ok(llamadas[0].args.includes('--bg')); assert.ok(llamadas[0].args.includes('--settings'));
+  assert.equal(llamadas[0].args[llamadas[0].args.indexOf('--allowedTools') + 1], 'Grep(./**),Glob(./**)', 'la búsqueda se preaprueba solo dentro de la carpeta');
   assert.ok(llamadas[0].args.includes('--remote-control')); assert.ok(llamadas[0].args.includes('--name'));
   const settings = JSON.parse(llamadas[0].args[llamadas[0].args.indexOf('--settings') + 1]);
   assert.match(settings.hooks.PreToolUse[0].hooks[0].command, /guardia-claude\.mjs/);
@@ -1372,4 +1386,41 @@ test('ronda 4 P5: transcripción fuerza el formato del video y limita ffmpeg a f
   }
   fs.writeFileSync(path.join(d.rutas(home).media, 'falso.mp4'), 'formato desconocido');
   await assert.rejects(transcribir('falso.mp4', home, { binarios: { ffmpeg }, sinCache: true }), /formato|firma/);
+});
+
+test('RF-12: apagada de fábrica; encender rige en la conversación nueva y apagar en el turno siguiente', async t => {
+  assert.equal(d.CONFIG_DEFECTO.asistente.recursos, false);
+  const vistos = [];
+  const conector = { detectar: () => ({ disponible: true }), ocupada: () => false, turnoVisible: async o => {
+    vistos.push([o.recursos, JSON.parse(fs.readFileSync(o.archivoTurno, 'utf8')).recursos, /consultar sus recursos/.test(o.texto),
+      lineas(path.join(o.carpeta, 'anteriores.jsonl')).length]);
+    await o.alAbrir({ sesion: o.sesion, jobId: o.sesion.slice(0, 8), puente: 'session_Prueba123' }); return { texto: 'Análisis' };
+  } };
+  const cerrar = async () => { a.cerrarConversacion(a.estado().conversaciones.at(-1).id); await dormir(3); };
+  const { home, a, recibir } = await abrir(t, { ajustes: { vista: 'app' }, otrosConectores: { 'claude-code': conector } });
+  const turno = async n => { await recibir(mensaje()); await esperar(() => vistos.length === n && a.estado().conversaciones.every(c => ['lista', 'cerrada'].includes(c.estado))); };
+  const ajustar = recursos => { d.guardarConfig({ asistente: { recursos } }, home); a.actualizar(); };
+  await turno(1); ajustar(true); await turno(2);
+  await cerrar(); await turno(3); await cerrar(); await turno(4); ajustar(false); await turno(5); await cerrar(); await turno(6);
+  assert.deepEqual(vistos, [[false, false, false, 0], [false, false, false, 0], [true, true, true, 2], [true, true, true, 3],
+    [false, false, false, 2], [false, false, false, 2]]);
+  assert.throws(() => d.guardarConfig({ asistente: { recursos: 'si' } }, home), /asistente\.recursos/);
+});
+
+test('RF-12: los conectores del dueño solo se cargan con la consulta encendida', async () => {
+  const c = await import('../src/conectores/claude-code.mjs');
+  for (const recursos of [false, true]) {
+    const o = visibleFalso(tmp());
+    await c.turnoVisible({ ...o, recursos, turno: crypto.randomUUID(), texto: 'Dato', nueva: true });
+    assert.equal(lineas(path.join(o.carpeta, 'llamadas.jsonl'))[0].args.includes('--strict-mcp-config'), !recursos);
+  }
+});
+
+test('RF-12: si la sesión visible falla, lo que siga en el panel conserva la marca de recursos', async t => {
+  const conector = { detectar: () => ({ disponible: true }), ocupada: () => false, detener: () => {},
+    turnoVisible: async () => { throw new Error('sesion_visible_fallida'); }, turno: async () => ({ texto: 'Análisis' }) };
+  const { home, a, recibir } = await abrir(t, { ajustes: { vista: 'app', recursos: true }, otrosConectores: { 'claude-code': conector } });
+  await recibir(mensaje()); await esperar(() => a.estado().conversaciones[0]?.estado === 'lista');
+  const analisis = lineas(path.join(home, 'asistente', `${a.estado().conversaciones[0].id}.analisis.jsonl`));
+  assert.equal(analisis.at(-1).recursos, true);
 });

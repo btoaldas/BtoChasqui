@@ -24,7 +24,7 @@ import {
   servicioVivo,
 } from './datos.mjs';
 import { resolverLid } from './mensajes.mjs';
-import { estadoAsistente, actualizarEstadoAsistente, cambiarSeguimiento, abrirConfianzaAsistente, AVISO_ASISTENTE } from './asistente.mjs';
+import { estadoAsistente, actualizarEstadoAsistente, cambiarSeguimiento, abrirConfianzaAsistente, AVISO_ASISTENTE, AVISO_RECURSOS } from './asistente.mjs';
 import { crearVistas } from './vistas.mjs';
 import {
   aplicar as aplicarIntegracion,
@@ -59,7 +59,7 @@ Uso: btochasqui <orden> [opciones]
   estadisticas [--json]
   transcribir <archivo> [--motor whisper|apple|comando] [--json]
   modelos [listar|descargar <clave>|pausar|quitar <clave>] [--json]
-  asistente [estado|activar|apagar|nombre <n>|ia <id>|vista <app|terminal|panel>|cerrar <id>|reabrir <id>] [--json]
+  asistente [estado|activar|apagar|nombre <n>|ia <id>|vista <app|terminal|panel>|recursos <si|no>|cerrar <id>|reabrir <id>] [--json]
   panel [--url]                         Abre el panel local (o imprime su dirección verificada)
   instalar-servicio | desinstalar-servicio
   mcp                                   Servidor MCP por stdio
@@ -1048,7 +1048,19 @@ async function ordenAsistente(args, { home, stdin, stdout, json, vistas = crearV
   } else if (['nombre', 'ia', 'vista'].includes(orden)) {
     if (args.length !== 1) fallo(`uso: btochasqui asistente ${orden} <valor>`, 2);
     cambio = { [orden]: args[0] };
-  } else fallo('uso: btochasqui asistente [estado|activar|apagar|nombre <n>|ia <id>|vista <app|terminal|panel>|cerrar <id>|reabrir <id>]', 2);
+  } else if (orden === 'recursos') {
+    if (args.length !== 1 || !['si', 'no'].includes(args[0])) fallo('uso: btochasqui asistente recursos <si|no>', 2);
+    if (args[0] === 'si') {
+      if (!stdin.isTTY || !stdout.isTTY) fallo('asistente_recursos_requiere_terminal', 2);
+      escribir(stdout, AVISO_RECURSOS);
+      const interfaz = preguntar ? null : createInterface({ input: stdin, output: stdout }), texto = 'Escribe "si" para permitirlo: ';
+      let respuesta;
+      try { respuesta = String(await (preguntar ? preguntar(texto) : interfaz.question(texto))).trim().toLowerCase(); }
+      finally { interfaz?.close(); }
+      if (respuesta !== 'si') { escribir(stdout, 'La consulta de tus recursos sigue como estaba.'); return 0; }
+    }
+    cambio = { recursos: args[0] === 'si' };
+  } else fallo('uso: btochasqui asistente [estado|activar|apagar|nombre <n>|ia <id>|vista <app|terminal|panel>|recursos <si|no>|cerrar <id>|reabrir <id>]', 2);
   let estado;
   if (servicioVivo(home)) {
     const { base, token } = await conexionServicio(home);
@@ -1066,7 +1078,7 @@ async function ordenAsistente(args, { home, stdin, stdout, json, vistas = crearV
   }
   if (json) salidaJson(stdout, estado);
   else {
-    escribir(stdout, `Asistente ${estado.activo ? 'encendido' : 'apagado'}: @${estado.nombre}, IA: ${estado.ia}`);
+    escribir(stdout, `Asistente ${estado.activo ? 'encendido' : 'apagado'}: @${estado.nombre}, IA: ${estado.ia}, consulta de tus recursos: ${estado.recursos ? 'permitida' : 'apagada'}`);
     for (const ia of estado.disponibles) {
       const etiqueta = ia.estado === 'version_no_probada' ? 'versión no probada' : ia.disponible ? 'instalada' : 'falta';
       escribir(stdout, `${ia.nombre}: ${etiqueta}${ia.version ? ` (${ia.version})` : ''}. Descarga: ${ia.descarga || ''}`);

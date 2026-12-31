@@ -108,7 +108,8 @@ solo responde a tus contactos y no atiende grupos; ambas cosas se cambian en el 
 Escribe `@nombre` en un mensaje para abrir una conversación de análisis. Los
 siguientes mensajes pueden seguir entrando en esa conversación sin repetir la
 mención. La conversación permanece activa hasta dos horas sin mensajes o doce
-horas en total.
+horas en total. Si la persona vuelve a llamar otro día, la conversación nueva
+recibe los mensajes anteriores de ese chat y lo que ya se analizó en él.
 
 El asistente está apagado de fábrica. Se activa desde el panel, en
 *“Asistente”* y luego *“Configuración”*, o con `btochasqui asistente activar` en una
@@ -147,6 +148,22 @@ con **Dónde ver la conversación**. Con `btochasqui asistente vista app`,
 `btochasqui asistente vista terminal` o `btochasqui asistente vista panel`
 también cambias la vista desde la terminal.
 
+De fábrica la IA solo ve la conversación de ese chat. Si quieres que entienda mejor
+los pedidos, permite que consulte tus recursos con *“Permitir que consulte mis
+recursos, solo en lectura”* en el panel o con `btochasqui asistente recursos si`.
+Entonces podrá leer sola los archivos y notas de tu carpeta personal
+(menos los archivos y carpetas ocultos, los del sistema y los datos de BtoChasqui), tus skills,
+tu memoria (claude-mem) y lo que tengas conectado en Claude: Gmail, Outlook, Drive,
+Docs, Sheets y agenda. No podrá escribir, enviar, ejecutar ni salir a internet hasta que
+tú escribas en la sesión. Ten en cuenta:
+
+- lo que lea irá al proveedor de la IA, y un borrador puede incluir datos tuyos:
+  revísalo antes de aprobarlo;
+- funciona con Claude Code en la aplicación o la terminal, no en el panel ni con
+  Codex o DeepSeek;
+- al encenderlo rige desde la próxima conversación; `btochasqui asistente recursos no`
+  lo apaga desde el próximo mensaje.
+
 Si falta Claude Code, el panel o la activación por terminal indican dónde
 descargarlo y no lo instalan por su cuenta. Si falta la aplicación elegida, el
 sistema ofrece instalarla o usar la terminal o el panel según la configuración
@@ -174,7 +191,7 @@ no se puede retomar una conversación anterior.
 ### Seguridad
 
 Un turno iniciado por una mención de WhatsApp trabaja solo con lectura dentro
-de su carpeta. Solo puede leer archivos, buscar texto y mostrar análisis. No
+de su carpeta, salvo que permitas la consulta de tus recursos. Solo puede leer archivos, buscar texto y mostrar análisis. No
 debe crear archivos ni enviar respuestas por sí mismo. Si Claude Code no puede
 garantizar esa restricción, el turno no se inicia. Un borrador que prepare la IA
 queda en la bandeja de pendientes y requiere aprobación humana.
@@ -261,7 +278,7 @@ Quita el arranque automático y la orden `btochasqui`. **No borra tus datos**
 
 ## Estado
 
-- Versión 0.7.2, en desarrollo.
+- Versión 0.8.0, en desarrollo.
 - Probado en macOS (Apple Silicon). Linux (deb) probado en contenedor y motor de
   Windows probado en una VM; los instaladores no van firmados.
 

@@ -1073,6 +1073,20 @@
             </fieldset>
 
             <fieldset class="grupo-campo asistente-bloque-separado">
+              <legend>Qué puede consultar (opcional)</legend>
+              <div class="campo-check">
+                <input id="ast-cfg-recursos" name="recursos" type="checkbox" aria-describedby="ast-recursos-ayuda">
+                <div>
+                  <label for="ast-cfg-recursos">Permitir que consulte mis recursos, solo en lectura</label>
+                  <p id="ast-recursos-ayuda" class="campo-ayuda">Apagado de fábrica: la IA solo ve la conversación de ese chat. Funciona con Claude Code en la aplicación o la terminal; con otra IA o en el panel no cambia nada. Rige desde la próxima conversación; al apagarlo, desde el próximo mensaje.</p>
+                </div>
+              </div>
+              <div id="ast-recursos-alerta" class="aviso aviso-alerta" role="status" aria-live="polite" hidden>
+                <strong>Verá más que el chat:</strong> para entender cada pedido, la IA podrá leer sola los archivos de tu carpeta personal (menos lo oculto y lo del sistema), tus skills, tu memoria y los correos, documentos y agenda que tengas conectados en Claude. Lo que lea irá al proveedor de la IA. No podrá escribir, enviar, ejecutar ni salir a internet. Revisa cada borrador antes de aprobarlo: puede incluir datos tuyos.
+              </div>
+            </fieldset>
+
+            <fieldset class="grupo-campo asistente-bloque-separado">
               <legend>Acuse automático (opcional)</legend>
               <div class="campo-check">
                 <input id="ast-cfg-acuse-activo" name="acuseActivo" type="checkbox">

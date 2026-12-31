@@ -36,6 +36,9 @@ test('007: asistente apagado sin servicio; nombre e IA se validan; activar exige
   await btochasqui(['asistente', 'nombre', 'Anita'], h);
   assert.equal(JSON.parse((await btochasqui(['asistente', '--json'], h)).stdout).nombre, 'Anita');
   await assert.rejects(btochasqui(['asistente', 'activar'], h), e => e.code === 2 && /requiere_terminal/.test(e.stderr));
+  await assert.rejects(btochasqui(['asistente', 'recursos', 'si'], h), e => e.code === 2 && /recursos_requiere_terminal/.test(e.stderr));
+  await assert.rejects(btochasqui(['asistente', 'recursos', 'todo'], h), e => e.code === 2);
+  assert.equal(JSON.parse((await btochasqui(['asistente', 'recursos', 'no', '--json'], h)).stdout).recursos, false);
   await assert.rejects(btochasqui(['asistente', 'ia', 'inexistente'], h), e => /config_invalida/.test(e.stderr));
   await btochasqui(['asistente', 'apagar'], h);
   assert.equal(JSON.parse((await btochasqui(['asistente', '--json'], h)).stdout).activo, false);

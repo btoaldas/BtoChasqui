@@ -4649,6 +4649,8 @@
     $('ast-cfg-sifalta').value = ['terminal', 'panel'].includes(a.siFalta) ? a.siFalta : 'terminal';
     $('ast-cfg-abrir').value = ['siempre', 'sin_teclear', 'nunca'].includes(a.abrir) ? a.abrir : 'sin_teclear';
     $('ast-cfg-avisar').checked = a.avisar !== false;
+    $('ast-cfg-recursos').checked = a.recursos === true;
+    $('ast-recursos-alerta').hidden = a.recursos !== true;
 
     const acuse = a.acuse && typeof a.acuse === 'object' ? a.acuse : {};
     $('ast-cfg-acuse-activo').checked = Boolean(acuse.activo);
@@ -5009,6 +5011,7 @@
         siFalta,
         abrir,
         avisar: $('ast-cfg-avisar').checked,
+        recursos: $('ast-cfg-recursos').checked,
         acuse: {
           activo: acuseActivo,
           texto: acuseTexto,
@@ -6018,6 +6021,9 @@
       estadoApp.asistenteConfigEditada = true;
     });
 
+    $('ast-cfg-recursos').addEventListener('change', () => {
+      $('ast-recursos-alerta').hidden = !$('ast-cfg-recursos').checked;
+    });
     $('ast-cfg-activo').addEventListener('change', () => {
       if ($('ast-cfg-activo').checked) {
         if (!estadoApp.asistenteActivoConfirmado) {
